@@ -74,8 +74,14 @@ async function setup(t, prepare = () => {}) {
     await wait((msg) => msg.type === 'settings');
     return { phone, wait, messages, send: (msg) => phone.send(JSON.stringify(msg)) };
   }
-  return { base, headers, connect, devices, enforceAccess, credential, api, monitor, policy, electron, fileManager, dataDir, advanceTime: (ms) => { now += ms; } };
+  return { base, headers, connect, devices, enforceAccess, credential, api, monitor, policy, electron, fileManager, dataDir, httpsServer, advanceTime: (ms) => { now += ms; } };
 }
+
+test('slow uploads are limited by inactivity, not total duration', async (t) => {
+  const s = await setup(t);
+  assert.equal(s.httpsServer.requestTimeout, 0);
+  assert.equal(s.httpsServer.timeout, 60000);
+});
 
 test('text, image, ping, receipts and retry across reconnect', { timeout: 10000 }, async (t) => {
   const s = await setup(t);

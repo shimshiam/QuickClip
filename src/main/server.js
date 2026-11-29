@@ -125,6 +125,7 @@ function createServer(certData, options) {
     catch (err) { res.status(403).json({ error: err.message }); }
   }
   function sendStoredFile(res, file, image = false) {
+    res.setTimeout(0); // the idle limit is for uploads; a phone may pause a download and resume later
     if (!file) return res.status(404).json({ error: 'This item is no longer available' });
     if (image) res.type('png');
     else res.attachment(file.name);
@@ -227,6 +228,10 @@ function createServer(certData, options) {
   });
 
   const httpsServer = https.createServer({ cert: certData.cert, key: certData.key, ca: certData.ca }, app);
+  // Node ends every request after 5 minutes, which cut off slow 500 MB uploads. Drop a
+  // connection only after 60 s without traffic instead; ws turns this off for sockets.
+  httpsServer.requestTimeout = 0;
+  httpsServer.setTimeout(60000);
   const wss = new WebSocket.Server({ server: httpsServer, maxPayload: DEFAULTS.maxImageBytes,
     handleProtocols: (protocols) => (protocols.has(SOCKET_PROTOCOL) ? SOCKET_PROTOCOL : false),
     verifyClient: ({ req }, done) => done(trustedRequest(req), 403, 'Origin or host is not allowed') });

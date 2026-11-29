@@ -518,13 +518,17 @@
       const xhr = new XMLHttpRequest();
       xhr.open('POST', `https://${serverIp}:${serverPort}/api/upload`);
       xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
-      xhr.timeout = 10 * 60 * 1000;
-      xhr.ontimeout = () => {
-        showToast('Upload timed out; check Windows before retrying', 'error');
+      // No total time limit: a slow upload may take long, but one with no progress for 60 s is abandoned.
+      let stallTimer;
+      const watchStall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => xhr.abort(), 60000); };
+      xhr.onabort = () => {
+        showToast('Upload stalled; check Windows before retrying', 'error');
         uploadProgress.classList.add('hidden');
       };
+      xhr.onloadend = () => clearTimeout(stallTimer);
 
       xhr.upload.onprogress = (e) => {
+        watchStall();
         if (e.lengthComputable) {
           const pct = Math.round((e.loaded / e.total) * 100);
           uploadPercent.textContent = `${pct}%`;
@@ -550,6 +554,7 @@
       };
 
       xhr.send(formData);
+      watchStall();
     } catch (err) {
       console.error('Upload failed:', err);
       showToast('Upload failed', 'error');
