@@ -130,23 +130,33 @@ function createFileManager(dataDir, policy = createPolicy()) {
   }
 
   let reservedBytes = 0;
-  function assertCapacity(bytes = 0) {
-    if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error('Invalid file size');
-    let total = 0;
+  let usage = null; // { used, free } from the last folder scan
+  function scanUsage() {
+    let used = 0;
     for (const directory of [receivedDir, path.join(dataDir, 'tmp')]) {
       if (!fs.existsSync(directory)) continue;
       for (const item of fs.readdirSync(directory, { withFileTypes: true })) {
-        if (item.isFile()) total += fs.statSync(path.join(directory, item.name)).size;
+        if (item.isFile()) used += fs.statSync(path.join(directory, item.name)).size;
       }
     }
-    if (total + reservedBytes + bytes > policy.get().storageQuotaMB * 1024 * 1024) throw new Error('Shared storage quota reached; delete saved files on Windows');
     const disk = fs.statfsSync(receivedDir);
-    if (disk.bavail * disk.bsize < reservedBytes + bytes + 256 * 1024 * 1024) throw new Error('Not enough free disk space; keep at least 256 MB free');
+    return { used, free: disk.bavail * disk.bsize };
   }
+  function assertCapacity(bytes = 0, rescan = true) {
+    if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error('Invalid file size');
+    if (rescan || !usage) usage = scanUsage();
+    if (usage.used + reservedBytes + bytes > policy.get().storageQuotaMB * 1024 * 1024) throw new Error('Shared storage quota reached; delete saved files on Windows');
+    if (usage.free < reservedBytes + bytes + 256 * 1024 * 1024) throw new Error('Not enough free disk space; keep at least 256 MB free');
+  }
+  // Called for every upload chunk. Rescanning the folders each time blocked the main
+  // process for seconds per upload, so chunks update the last scan, which is redone
+  // when an upload starts and when a file is saved.
+  // shortcut: free space is not re-read mid-upload, so another app filling the disk shows up as a write error; re-read it every few MB if that matters.
   function reserveCapacity(bytes) {
-    assertCapacity(bytes); reservedBytes += bytes;
+    assertCapacity(bytes, false); reservedBytes += bytes;
     let released = false;
-    return () => { if (!released) { released = true; reservedBytes -= bytes; } };
+    // Released once the chunk is written, so its bytes now count as used.
+    return () => { if (!released) { released = true; reservedBytes -= bytes; usage.used += bytes; usage.free -= bytes; } };
   }
   function isShared(entry) {
     return Number.isFinite(entry.timestamp) && entry.timestamp + policy.get().fileTtlHours * 3600000 > Date.now();

@@ -127,6 +127,18 @@ test('storage quota counts temporary files and in-flight reservations; free disk
   assert.throws(() => manager.saveFile(Buffer.from('a'), 'safe.txt'), /disk space/);
 });
 
+test('upload chunks count toward the quota without rescanning the folders', (t) => {
+  const root = temporary(t); let scans = 0;
+  const manager = load('src/main/file-manager.js', { electron: fakeElectron(),
+    fs: { ...fs, readdirSync: (...args) => { scans++; return fs.readdirSync(...args); }, statfsSync: () => ({ bavail: 1024 ** 3, bsize: 1 }) },
+  }).createFileManager(root, createPolicy({ storageQuotaMB: 500 }));
+  manager.assertCapacity(); const started = scans;
+  for (let i = 0; i < 100; i++) manager.reserveCapacity(4 * 1024 * 1024)();
+  assert.equal(scans, started);
+  assert.throws(() => manager.reserveCapacity(101 * 1024 * 1024), /quota/);
+  manager.assertCapacity(101 * 1024 * 1024); // a fresh scan finds the chunks were never really written
+});
+
 test('dangerous file types and misleading names are blocked, including opening legacy files', async (t) => {
   for (const name of ['RUN.EXE', 'script.ps1', 'link.lnk', 'report.docm', 'run.bat. ', 'safe.txt:run.exe', 'report\u202eexe.txt']) {
     assert.throws(() => assertSafeFile(name), /blocked|invalid/);
