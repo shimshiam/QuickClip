@@ -22,6 +22,8 @@
     clipboardTtlMinutes: 15, fileTtlHours: 24, maxHistory: 50, maxTextBytes: 1048576, maxImageBytes: 20971520 };
   let sending = false;
   let readingClipboard = false;
+  let uploadInProgress = false;
+  let lastFilesSignature = null;
   let historyRequest = 0;
   let historyRevision = 0;
 
@@ -88,22 +90,26 @@
     if (scannedInvitation) sessionStorage.setItem('quickclip_pending_invitation', scannedInvitation);
     const invitation = scannedInvitation || sessionStorage.getItem('quickclip_pending_invitation');
     serverIp = window.location.hostname;
-    serverPort = window.location.port || '8443';
+    serverPort = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
     window.history.replaceState({}, '', window.location.pathname);
     authToken = localStorage.getItem('quickclip_device_token') || '';
     localStorage.removeItem('quickclip_token');
     if (invitation) {
       try {
         const pair = async (passcode) => {
-        const response = await fetch('/api/pair', { method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          // `replaces` lets Windows swap this browser's previous entry for the new one
-          // instead of listing the same browser twice.
-          body: JSON.stringify({ invitation, passcode, name: QuickClipDevice.currentDeviceLabel(), replaces: authToken || undefined }) });
-        const result = await response.json();
-        if (result.passcodeRequired) return result;
-        if (!response.ok) throw new Error(result.error || 'Pairing failed');
-        return result;
+          const response = await fetch('/api/pair', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            // `replaces` lets Windows swap this browser's previous entry for the new one
+            // instead of listing the same browser twice.
+            body: JSON.stringify({ invitation, passcode, name: QuickClipDevice.currentDeviceLabel(), replaces: authToken || undefined }) });
+          const result = await response.json();
+          if (result.passcodeRequired) return result;
+          if (!response.ok) {
+            const err = new Error(result.error || 'Pairing failed');
+            err.status = response.status;
+            throw err;
+          }
+          return result;
         };
         let result = await pair();
         if (result.passcodeRequired) {
@@ -112,7 +118,7 @@
           const form = $('#pairing-form'), input = $('#pairing-passcode');
           form.hidden = false;
           overlay.classList.remove('hidden');
-          result = await new Promise(resolve => {
+          result = await new Promise((resolve, reject) => {
             form.onsubmit = async (event) => {
               event.preventDefault();
               const button = form.querySelector('button');
@@ -121,7 +127,17 @@
                 const attempt = await pair(input.value);
                 if (attempt.passcodeRequired) { $('#pairing-error').textContent = attempt.error || 'Enter your password'; input.select(); }
                 else { form.hidden = true; input.value = ''; resolve(attempt); }
-              } catch (err) { $('#pairing-error').textContent = err.message; }
+              } catch (err) {
+                if (err.status === 401 || err.status === 409) {
+                  sessionStorage.removeItem('quickclip_pending_invitation');
+                  form.hidden = true;
+                  input.value = '';
+                  $('#pairing-error').textContent = '';
+                  reject(err);
+                } else {
+                  $('#pairing-error').textContent = err.message;
+                }
+              }
               finally { button.disabled = false; }
             };
           });
@@ -129,7 +145,11 @@
         authToken = result.token;
         localStorage.setItem('quickclip_device_token', authToken);
         sessionStorage.removeItem('quickclip_pending_invitation');
-      } catch (err) { overlayStatus.textContent = err.message; return false; }
+      } catch (err) {
+        if (err.status === 401 || err.status === 409) sessionStorage.removeItem('quickclip_pending_invitation');
+        overlayStatus.textContent = err.message;
+        return false;
+      }
     }
     return true;
   }
@@ -137,6 +157,7 @@
   function clearRemoteItems() {
     FilePreview.closeAll();
     historyRequest++;
+    lastFilesSignature = null;
     clipboardItems.forEach(releaseItem);
     clipboardItems.length = 0;
     fileItems.length = 0;
@@ -323,7 +344,7 @@
       statusText.textContent = 'Connected';
       overlay.classList.add('hidden');
       btnSendClipboard.disabled = sending || readingClipboard || settings.paused || (!settings.syncText && !settings.syncImages);
-      btnSendFile.disabled = settings.paused || !settings.syncFiles;
+      btnSendFile.disabled = uploadInProgress || settings.paused || !settings.syncFiles;
       statusText.textContent = settings.paused ? 'Sync paused on Windows' : 'Connected';
       btnSendClipboard.classList.add('pulse-anim');
     } else {
@@ -355,7 +376,7 @@
         if (revision !== historyRevision) { fetchInitialState(); return; }
         clipboardItems.forEach(releaseItem);
         clipboardItems.length = 0;
-        for (const item of history.slice().reverse()) addClipboardItem({ ...item, url: item.thumbnail });
+        for (const item of history.slice().reverse()) addClipboardItem({ ...item, url: item.thumbnail }, false);
         renderClipboardList();
       }
     } catch (err) {
@@ -373,7 +394,6 @@
         if (request !== historyRequest) return;
         if (revision !== historyRevision) { fetchInitialState(); return; }
         fileItems.length = 0;
-        renderFilesList();
         for (const file of files) {
           addFileItem({
             id: file.id,
@@ -381,8 +401,9 @@
             size: file.size,
             available: file.available,
             timestamp: file.timestamp || Date.now(),
-          });
+          }, false);
         }
+        renderFilesList();
       }
     } catch (err) {
       console.warn('Failed to fetch file list:', err);
@@ -502,10 +523,22 @@
   // ═══════════════════════════════════════════════════════
 
   function triggerFilePicker() {
+    if (uploadInProgress) return;
     fileInput.click();
   }
 
   async function uploadFile(file) {
+    if (uploadInProgress) {
+      showToast('Wait for the current upload to finish', 'error');
+      return;
+    }
+    uploadInProgress = true;
+    btnSendFile.disabled = true;
+    const finishUpload = () => {
+      uploadInProgress = false;
+      btnSendFile.disabled = !(connected && !settings.paused && settings.syncFiles);
+    };
+
     const formData = new FormData();
     formData.append('file', file);
 
@@ -525,7 +558,10 @@
         showToast('Upload stalled; check Windows before retrying', 'error');
         uploadProgress.classList.add('hidden');
       };
-      xhr.onloadend = () => clearTimeout(stallTimer);
+      xhr.onloadend = () => {
+        clearTimeout(stallTimer);
+        finishUpload();
+      };
 
       xhr.upload.onprogress = (e) => {
         watchStall();
@@ -556,6 +592,7 @@
       xhr.send(formData);
       watchStall();
     } catch (err) {
+      finishUpload();
       console.error('Upload failed:', err);
       showToast('Upload failed', 'error');
       uploadProgress.classList.add('hidden');
@@ -613,22 +650,22 @@
   // UI Rendering
   // ═══════════════════════════════════════════════════════
 
-  function addClipboardItem(item) {
+  function addClipboardItem(item, render = true) {
     if (item.id && clipboardItems.some((entry) => entry.id === item.id)) return;
     clipboardItems.unshift(item);
     if (clipboardItems.length > settings.maxHistory) releaseItem(clipboardItems.pop());
-    renderClipboardList();
+    if (render) renderClipboardList();
   }
 
   function releaseItem(item) {
     if (item?.url?.startsWith('blob:')) URL.revokeObjectURL(item.url);
   }
 
-  function addFileItem(item) {
+  function addFileItem(item, render = true) {
     // Don't add duplicates
     if (fileItems.some(f => f.id === item.id)) return;
     fileItems.unshift(item);
-    renderFilesList();
+    if (render) renderFilesList();
   }
 
   function renderClipboardList() {
@@ -641,8 +678,6 @@
     }
 
     clipboardEmpty.style.display = 'none';
-
-    clipboardList.querySelectorAll('.item-card, .clipboard-item').forEach(el => el.remove());
 
     clipboardItems.forEach((item, index) => {
       const el = document.createElement('div');
@@ -681,6 +716,12 @@
 
   function renderFilesList() {
     filesCount.textContent = fileItems.length;
+    const signature = fileItems.map((f) => `${f.id}:${f.name}:${f.size}:${f.available !== false}`).join('|');
+    if (fileItems.length > 0 && signature === lastFilesSignature && filesList.querySelector('.item-card')) {
+      filesEmpty.style.display = 'none';
+      return;
+    }
+    lastFilesSignature = fileItems.length > 0 ? signature : null;
 
     filesList.querySelectorAll('.item-card, .file-item').forEach(el => el.remove());
     if (fileItems.length === 0) {
@@ -690,17 +731,21 @@
 
     filesEmpty.style.display = 'none';
 
-    filesList.querySelectorAll('.item-card, .file-item').forEach(el => el.remove());
-
     fileItems.forEach((item, index) => {
       const el = document.createElement('div');
       el.className = 'item-card file-preview-row';
       el.style.animationDelay = `${index * 0.04}s`;
 
       const ext = getFileExtension(item.name);
+      const extKey = String(ext || '').toLowerCase();
+      const extCls = extKey === 'pdf' ? 'ext-pdf'
+        : ['mp4', 'mov', 'webm', 'mkv', 'avi', 'mp3', 'wav', 'm4a', 'flac', 'ogg'].includes(extKey) ? 'ext-media'
+        : ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'heic'].includes(extKey) ? 'ext-img'
+        : ['txt', 'md', 'csv', 'json', 'log', 'docx', 'xlsx', 'pptx'].includes(extKey) ? 'ext-doc'
+        : ['zip', 'tar', 'gz', '7z', 'rar'].includes(extKey) ? 'ext-zip' : '';
 
       el.innerHTML = `
-        <div class="item-icon"><span>${escapeHtml(ext)}</span></div>
+        <div class="item-icon ${extCls}"><span>${escapeHtml(ext)}</span></div>
         <div class="item-body">
           <div class="item-text">${escapeHtml(item.name)}</div>
           <div class="item-meta">
@@ -773,7 +818,8 @@
 
     setTimeout(() => {
       toast.classList.add('dismiss');
-      toast.addEventListener('animationend', () => toast.remove());
+      toast.addEventListener('animationend', () => toast.remove(), { once: true });
+      setTimeout(() => toast.remove(), 300);
     }, 2200);
   }
 
@@ -871,7 +917,8 @@
     ripple.style.top = `${y}px`;
     el.appendChild(ripple);
 
-    ripple.addEventListener('animationend', () => ripple.remove());
+    ripple.addEventListener('animationend', () => ripple.remove(), { once: true });
+    setTimeout(() => ripple.remove(), 550);
   }
 
   function initRipples() {

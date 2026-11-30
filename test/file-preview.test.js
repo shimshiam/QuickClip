@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { profile } = require('../src/pwa/file-preview');
 
 test('preview policy excludes active content, missing files, and oversized data', () => {
-  for (const name of ['page.html', 'vector.svg', 'script.js', 'app.exe', 'document.docx', 'constructor', '__proto__']) {
+  for (const name of ['page.html', 'vector.svg', 'script.js', 'app.exe', 'document.docx', 'constructor', '__proto__', 'pdf', 'png', 'txt']) {
     assert.equal(profile({ name, size: 10 }), null);
   }
   assert.equal(profile({ name: 'photo.png', size: 10, available: false }), null);

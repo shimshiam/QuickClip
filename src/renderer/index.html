@@ -4,28 +4,32 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src blob:; style-src 'self' 'unsafe-inline'; font-src 'self';" />
+        content="default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none';" />
   <title>QuickClip</title>
 
   <link rel="stylesheet" href="renderer.css" />
-<link rel="stylesheet" href="../pwa/file-preview.css" />
+  <link rel="stylesheet" href="../pwa/file-preview.css" />
 </head>
 <body>
 
-  <!-- ====== Header ====== -->
+  <!-- ====== Brushed Top Header ====== -->
   <header class="app-header">
     <div class="header-left">
       <div class="app-logo">
-        <svg class="logo-icon" viewBox="0 0 26 26" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="m9 17 5.5-5.5a3 3 0 0 1 4.2 4.2l-6.4 6.4a6 6 0 0 1-8.5-8.5l7.5-7.5A6 6 0 0 1 15.5 4.5H23" />
-          <path d="m19.5 1 3.5 3.5L19.5 8" />
-        </svg>
+        <div class="logo-badge" aria-hidden="true">
+          <svg class="logo-icon" viewBox="0 0 26 26" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m9 17 5.5-5.5a3 3 0 0 1 4.2 4.2l-6.4 6.4a6 6 0 0 1-8.5-8.5l7.5-7.5A6 6 0 0 1 15.5 4.5H23" />
+            <path d="m19.5 1 3.5 3.5L19.5 8" />
+          </svg>
+        </div>
         <h1 class="app-title">QuickClip</h1>
+        <span class="header-pill-tag">LAN TLS</span>
       </div>
     </div>
+
     <div class="header-right">
-      <button class="theme-toggle" id="themeToggle" aria-label="Toggle theme">
-        <svg class="theme-icon theme-icon--sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <button class="theme-toggle chrome-btn" id="themeToggle" aria-label="Toggle theme" title="Switch Light Aluminum / Dark Titanium">
+        <svg class="theme-icon theme-icon--sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="5"/>
           <line x1="12" y1="1" x2="12" y2="3"/>
           <line x1="12" y1="21" x2="12" y2="23"/>
@@ -36,312 +40,509 @@
           <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/>
           <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
         </svg>
-        <svg class="theme-icon theme-icon--moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg class="theme-icon theme-icon--moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/>
         </svg>
       </button>
-      <button type="button" class="connection-badge" id="connectionBadge" aria-haspopup="dialog" aria-controls="deviceDrawer" aria-expanded="false" title="Manage devices">
+
+      <button type="button" class="pause-sync-btn chrome-btn" id="pauseSyncBtn" aria-pressed="false" title="Pause or resume clipboard and file sync">
+        <svg class="pause-icon pause-icon--active" viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
+          <rect x="6" y="4" width="4" height="16" rx="1"/>
+          <rect x="14" y="4" width="4" height="16" rx="1"/>
+        </svg>
+        <svg class="pause-icon pause-icon--paused" viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
+          <polygon points="6 4 20 12 6 20 6 4"/>
+        </svg>
+        <span id="pauseSyncLabel">Sync Active</span>
+      </button>
+
+      <button type="button" class="connection-badge chrome-btn" id="connectionBadge" aria-haspopup="dialog" aria-controls="deviceDrawer" aria-expanded="false" title="Manage paired devices">
         <span class="status-dot disconnected" id="statusDot"></span>
         <span class="status-text" id="statusText">No Devices</span>
+        <svg class="badge-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <polyline points="6 9 12 15 18 9"/>
+        </svg>
       </button>
     </div>
   </header>
 
+  <!-- Paused Sync Banner -->
+  <div class="paused-banner" id="pausedBanner" hidden role="status">
+    <span>Sync is paused — saved files and history stay readable, but new transfers are blocked.</span>
+    <button type="button" class="paused-banner-action" id="resumeFromBanner">Resume</button>
+  </div>
+
+  <!-- ====== Devices Slide-Over Drawer ====== -->
   <dialog id="deviceDrawer" class="device-drawer" aria-labelledby="deviceDrawerTitle">
-    <div class="drawer-header"><h2 id="deviceDrawerTitle">Devices</h2><button type="button" id="closeDeviceDrawer" class="btn btn-ghost" aria-label="Close devices">✕</button></div>
-    <p class="drawer-description">Control access for each paired device.</p>
-    <p id="deviceDrawerStatus" role="status" class="drawer-description"></p>
-    <div id="drawerDeviceList" class="drawer-device-list"></div>
+    <div class="drawer-header">
+      <div>
+        <h2 id="deviceDrawerTitle">Trusted Devices</h2>
+        <p class="drawer-subtitle" id="drawerCountMeta">Manage Access, View, and Write permissions</p>
+      </div>
+      <button type="button" id="closeDeviceDrawer" class="btn chrome-btn btn-icon-only" aria-label="Close devices">✕</button>
+    </div>
+    <div class="drawer-body">
+      <p id="deviceDrawerStatus" role="status" class="drawer-status"></p>
+      <div id="drawerDeviceList" class="drawer-device-list"></div>
+    </div>
+    <div class="drawer-footer">
+      <button type="button" id="drawerPairNewBtn" class="btn btn-accent btn-sm">+ Pair New</button>
+      <button type="button" id="drawerDisconnectAllBtn" class="btn chrome-btn btn-sm btn-danger-text">Disconnect All</button>
+    </div>
   </dialog>
 
-  <!-- ====== Tab Navigation ====== -->
-  <nav class="tab-nav">
-    <div class="tab-list" role="tablist">
-      <button class="tab-btn active" role="tab" data-tab="pair" aria-selected="true">
-        <svg class="tab-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="2" y="2" width="20" height="20" rx="3" />
-          <rect x="6" y="6" width="12" height="12" rx="1" />
-          <rect x="9" y="9" width="6" height="6" />
-        </svg>
-        Pair
-      </button>
-      <button class="tab-btn" role="tab" data-tab="clipboard" aria-selected="false">
-        <svg class="tab-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2" />
-          <rect x="8" y="2" width="8" height="4" rx="1" />
-        </svg>
-        Clipboard
-      </button>
-      <button class="tab-btn" role="tab" data-tab="files" aria-selected="false">
-        <svg class="tab-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" />
-          <polyline points="14 2 14 8 20 8" />
-        </svg>
-        Files
-      </button>
-      <button class="tab-btn" role="tab" data-tab="settings" aria-selected="false">
-        <svg class="tab-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="3" />
-          <path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z" />
-        </svg>
-        Settings
-      </button>
-      <div class="tab-indicator" id="tabIndicator"></div>
-    </div>
-  </nav>
-
-  <!-- ====== Tab Panels ====== -->
-  <main class="tab-content">
-
-    <!-- Pair Tab -->
-    <section class="tab-panel active" id="panel-pair" role="tabpanel">
-      <div class="pair-container">
-        <div class="pair-hero">
-        <div class="qr-wrapper">
-          <div class="qr-glow"></div>
-          <button type="button" class="qr-frame" id="createPairingBtn" aria-label="Create pairing code">
-            <img id="qrCodeImage" class="qr-image" alt="QR Code" />
-            <div class="qr-placeholder" id="qrPlaceholder">
-              <svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="var(--text-secondary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="2" y="2" width="20" height="20" rx="3" />
-                <rect x="6" y="6" width="4" height="4" />
-                <rect x="14" y="6" width="4" height="4" />
-                <rect x="6" y="14" width="4" height="4" />
-                <circle cx="16" cy="16" r="2" />
-              </svg>
-              <span id="qrPlaceholderText" aria-live="polite">Create pairing code</span>
-            </div>
-          </button>
-        </div>
-
-        <div class="pair-intro"><h1>Connect your phone</h1><p>Create a code, then scan it with your phone’s camera.</p><span class="pair-expiry">One device · Expires in 5 minutes</span></div>
-        </div>
-        <div class="pair-security">
-        <div class="settings-row">
-          <label class="settings-label" for="requirePasscode"><span class="settings-title">Require password</span><span class="settings-desc">Ask for a password after scanning.</span></label>
-          <label class="apple-switch"><input type="checkbox" id="requirePasscode"><span class="switch-slider"></span></label>
-        </div>
-        <form id="pairingPasswordForm" hidden>
-          <label for="pairingPassword">Joining password</label>
-          <div class="pair-password-entry"><input id="pairingPassword" type="password" maxlength="128" autocomplete="new-password" placeholder="Enter a password" class="settings-input" />
-          <button type="submit" id="savePairingPassword" class="btn btn-ghost btn-sm">Save</button></div>
-          <p id="pairingPasswordStatus" class="pair-description" aria-live="polite"></p>
-        </form>
-        </div>
-      <div class="server-url-wrap" id="serverUrlWrap" title="Click to copy server URL">
-          <span class="server-url" id="serverUrl">https://192.168.1.100:8443</span>
-          <svg class="copy-url-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-            <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
-          </svg>
-        </div>
-
-
-        <button class="btn btn-ghost btn-sm" id="downloadCaBtn">
-          <svg class="btn-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" />
-            <polyline points="7 10 12 15 17 10" />
-            <line x1="12" y1="15" x2="12" y2="3" />
-          </svg>
-          Download CA Certificate
-        </button>
-
-        <!-- Setup Instructions Accordion -->
-        <div class="accordion" id="setupAccordion">
-          <button class="accordion-trigger" id="setupToggle" aria-expanded="false">
-            <span>First-time setup instructions</span>
-            <svg class="accordion-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="6 9 12 15 18 9" />
+  <!-- ====== Workspace Shell: Brushed Sidebar Rail + Matte Content ====== -->
+  <div class="app-shell">
+    <aside class="app-rail">
+      <nav class="tab-nav" aria-label="Primary navigation">
+        <div class="tab-list" role="tablist">
+          <button class="tab-btn active" role="tab" data-tab="pair" aria-selected="true">
+            <svg class="tab-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="1"/>
+              <rect x="14" y="3" width="7" height="7" rx="1"/>
+              <rect x="3" y="14" width="7" height="7" rx="1"/>
+              <path d="M14 14h3v3h-3zM20 14v3h-3M14 20h6"/>
             </svg>
+            <span class="tab-label">Pair</span>
           </button>
-          <div class="accordion-content" id="setupContent">
-            <div class="accordion-clip">
-              <div class="accordion-body">
-                <ol class="setup-steps">
-                  <li>
-                    <strong>Download the CA Certificate</strong> by clicking the button above.
-                  </li>
-                  <li>
-                    <strong>Transfer it to your iPhone</strong> via AirDrop or email it to yourself.
-                  </li>
-                  <li>
-                    On your iPhone, go to <strong>Settings → General → VPN &amp; Device Management</strong> and install the profile.
-                  </li>
-                  <li>
-                    Then navigate to <strong>Settings → General → About → Certificate Trust Settings</strong> and enable full trust for the QuickClip CA.
-                  </li>
-                  <li>
-                    <strong>Scan the QR code</strong> above with your iPhone camera to connect.
-                  </li>
-                </ol>
-                <p class="setup-note">You only need to do this once. After the certificate is trusted, your iPhone will connect automatically on the same network.</p>
+          <button class="tab-btn" role="tab" data-tab="clipboard" aria-selected="false">
+            <svg class="tab-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2" />
+              <rect x="8" y="2" width="8" height="4" rx="1" />
+            </svg>
+            <span class="tab-label">Clipboard</span>
+            <span class="nav-count" id="navClipboardCount">0</span>
+          </button>
+          <button class="tab-btn" role="tab" data-tab="files" aria-selected="false">
+            <svg class="tab-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" />
+              <polyline points="14 2 14 8 20 8" />
+            </svg>
+            <span class="tab-label">Files</span>
+            <span class="nav-count" id="navFilesCount">0</span>
+          </button>
+          <button class="tab-btn" role="tab" data-tab="settings" aria-selected="false">
+            <svg class="tab-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z" />
+            </svg>
+            <span class="tab-label">Settings</span>
+          </button>
+          <div class="tab-indicator" id="tabIndicator" aria-hidden="true"></div>
+        </div>
+      </nav>
+
+      <div class="rail-widgets">
+        <div class="rail-card storage-card">
+          <div class="storage-card-row">
+            <span class="rail-card-title">Storage Quota</span>
+            <span class="rail-card-value" id="railStorageUsed">0 MB</span>
+          </div>
+          <div class="quota-track" aria-hidden="true">
+            <div class="quota-fill" id="railStorageBar" style="width: 0%;"></div>
+          </div>
+          <span class="rail-card-sub" id="railStorageQuota">of 2,048 MB · 256 MB floor</span>
+        </div>
+
+        <div class="rail-card privacy-card">
+          <svg class="privacy-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          </svg>
+          <span>Password managers auto-skipped</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ====== Tab Panels ====== -->
+    <main class="tab-content">
+
+      <!-- Pair Tab -->
+      <section class="tab-panel active" id="panel-pair" role="tabpanel">
+        <div class="pair-container">
+          <div class="panel-heading">
+            <div>
+              <h2 class="section-title">Connect your phone</h2>
+              <p class="section-subtitle">Single-use LAN pairing code · Re-pairing replaces the same browser automatically</p>
+            </div>
+          </div>
+
+          <div class="pair-hero surface-card">
+            <div class="qr-wrapper">
+              <button type="button" class="qr-frame" id="createPairingBtn" aria-label="Create pairing code">
+                <img id="qrCodeImage" class="qr-image" alt="QR Code" />
+                <div class="qr-placeholder" id="qrPlaceholder">
+                  <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="2" width="20" height="20" rx="3" />
+                    <rect x="6" y="6" width="4" height="4" />
+                    <rect x="14" y="6" width="4" height="4" />
+                    <rect x="6" y="14" width="4" height="4" />
+                    <circle cx="16" cy="16" r="2" />
+                  </svg>
+                  <span id="qrPlaceholderText" aria-live="polite">Create pairing code</span>
+                </div>
+              </button>
+            </div>
+
+            <div class="pair-intro">
+              <div class="pair-status-row">
+                <span class="pair-status-pill" id="pairStatusPill">Ready to pair</span>
+                <span class="pair-expiry">One device · 5 min window</span>
+              </div>
+              <p class="pair-copy">Create a pairing code, then scan it with your iPhone camera over Wi-Fi. Traffic stays encrypted on your local network.</p>
+              <div class="pair-actions-row">
+                <button type="button" class="btn btn-accent btn-sm" id="regenPairingBtn">Create Code</button>
+                <button type="button" class="server-url-wrap chrome-btn" id="serverUrlWrap" title="Click to copy server URL">
+                  <span class="server-url" id="serverUrl">https://127.0.0.1:8443</span>
+                  <svg class="copy-url-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                    <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="pair-security surface-card">
+            <div class="settings-row">
+              <label class="settings-label" for="requirePasscode">
+                <span class="settings-title">Require joining password</span>
+                <span class="settings-desc">Ask for a password after scanning the QR code.</span>
+              </label>
+              <label class="apple-switch">
+                <input type="checkbox" id="requirePasscode" />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+            <form id="pairingPasswordForm" hidden>
+              <label class="field-label" for="pairingPassword">Joining password</label>
+              <div class="pair-password-entry">
+                <input id="pairingPassword" type="password" maxlength="128" autocomplete="new-password" placeholder="Enter a password" class="settings-input settings-input--wide" />
+                <button type="submit" id="savePairingPassword" class="btn chrome-btn btn-sm">Save</button>
+              </div>
+              <p id="pairingPasswordStatus" class="pair-description" aria-live="polite"></p>
+            </form>
+          </div>
+
+          <!-- First-Time iPhone CA Setup Card -->
+          <div class="ca-setup-card surface-card">
+            <div class="ca-setup-header">
+              <div>
+                <span class="settings-title">First-time iPhone certificate setup</span>
+                <span class="settings-desc">Name-constrained local CA (LAN IPs only — cannot vouch for public websites)</span>
+              </div>
+              <button class="btn chrome-btn btn-sm" id="downloadCaBtn">
+                <svg class="btn-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                Download CA Certificate
+              </button>
+            </div>
+
+            <div class="setup-strip">
+              <div class="setup-strip-step">
+                <strong>1. Transfer</strong>
+                <span>Send <code>QuickClip-CA.crt</code> to iPhone Files</span>
+              </div>
+              <div class="setup-strip-step">
+                <strong>2. Install Profile</strong>
+                <span>Settings → VPN &amp; Device Management</span>
+              </div>
+              <div class="setup-strip-step">
+                <strong>3. Full Trust</strong>
+                <span>About → Certificate Trust Settings</span>
+              </div>
+            </div>
+
+            <div class="accordion" id="setupAccordion">
+              <button class="accordion-trigger" id="setupToggle" aria-expanded="false">
+                <span>First-time setup instructions</span>
+                <svg class="accordion-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="6 9 12 15 18 9" />
+                </svg>
+              </button>
+              <div class="accordion-content" id="setupContent">
+                <div class="accordion-clip">
+                  <div class="accordion-body">
+                    <ol class="setup-steps">
+                      <li><strong>Download the CA Certificate</strong> by clicking the button above.</li>
+                      <li><strong>Transfer it to your iPhone</strong> via Files, iCloud Drive, or email it to yourself.</li>
+                      <li>On your iPhone, go to <strong>Settings → General → VPN &amp; Device Management</strong> and install the profile.</li>
+                      <li>Navigate to <strong>Settings → General → About → Certificate Trust Settings</strong> and enable full trust for the QuickClip CA.</li>
+                      <li><strong>Scan the QR code</strong> above with your iPhone camera to connect.</li>
+                    </ol>
+                    <p class="setup-note">You only need to do this once. After the certificate is trusted, your iPhone connects automatically on the same network.</p>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <!-- Clipboard Tab -->
-    <section class="tab-panel" id="panel-clipboard" role="tabpanel">
-      <div class="section-header">
-        <h2 class="section-title">Clipboard History</h2>
-        <button class="btn btn-ghost" id="clearHistoryBtn">
-          <svg class="btn-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="3 6 5 6 21 6" />
-            <path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6" />
-            <path d="M10 11v6M14 11v6" />
-          </svg>
-          Clear History
-        </button>
-      </div>
-
-      <div class="clipboard-list" id="clipboardList">
-        <!-- Items rendered by JS -->
-      </div>
-
-      <!-- Empty state -->
-      <div class="empty-state" id="clipboardEmpty">
-        <svg class="empty-icon" viewBox="0 0 24 24" width="56" height="56" fill="none" stroke="var(--text-secondary)" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2" />
-          <rect x="8" y="2" width="8" height="4" rx="1" />
-          <line x1="9" y1="12" x2="15" y2="12" opacity="0.4" />
-          <line x1="9" y1="16" x2="13" y2="16" opacity="0.3" />
-        </svg>
-        <p class="empty-title">No clipboard items yet</p>
-        <p class="empty-subtitle">Copy text or images — they'll appear here automatically</p>
-      </div>
-    </section>
-
-    <!-- Files Tab -->
-    <section class="tab-panel" id="panel-files" role="tabpanel">
-      <div class="section-header">
-        <h2 class="section-title">Shared &amp; Received Files</h2>
-        <div class="section-actions">
-          <label class="file-sort-control" for="fileSortSelect">
-            <span>Sort</span>
-            <select class="file-sort-select" id="fileSortSelect" aria-label="Sort files">
-              <option value="newest">Newest first</option>
-              <option value="oldest">Oldest first</option>
-              <option value="name-asc">Name A–Z</option>
-              <option value="name-desc">Name Z–A</option>
-              <option value="size-desc">Largest first</option>
-              <option value="size-asc">Smallest first</option>
-            </select>
-          </label>
-          <button class="btn btn-accent btn-sm" id="sendFilesBtn">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 5v14M5 12h14" />
+      <!-- Clipboard Tab -->
+      <section class="tab-panel" id="panel-clipboard" role="tabpanel">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Clipboard History</h2>
+            <p class="section-subtitle" id="clipboardMetaSubtitle">Session-only · Auto-expires after 15 min</p>
+          </div>
+          <button class="btn chrome-btn btn-sm" id="clearHistoryBtn">
+            <svg class="btn-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6" />
+              <path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6" />
+              <path d="M10 11v6M14 11v6" />
             </svg>
-            Share File with Mobile
+            Clear History
           </button>
         </div>
-      </div>
 
-      <div class="files-list" id="filesList">
-        <!-- Items rendered by JS -->
-      </div>
-
-      <!-- Empty state -->
-      <div class="empty-state" id="filesEmpty">
-        <svg class="empty-icon" viewBox="0 0 24 24" width="56" height="56" fill="none" stroke="var(--text-secondary)" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" />
-          <polyline points="14 2 14 8 20 8" />
-          <line x1="9" y1="13" x2="15" y2="13" opacity="0.4" />
-          <line x1="9" y1="17" x2="13" y2="17" opacity="0.3" />
-        </svg>
-        <p class="empty-title">No files shared or received yet</p>
-        <p class="empty-subtitle">Click "Share File with Mobile" or send files from your iPhone</p>
-      </div>
-    </section>
-
-    <!-- Settings Tab -->
-    <section class="tab-panel" id="panel-settings" role="tabpanel">
-      <div class="section-header">
-        <h2 class="section-title">Preferences</h2>
-      </div>
-
-      <div class="settings-group">
-        <div class="settings-row">
-          <div class="settings-label">
-            <span class="settings-title">Sync Text Clipboard</span>
-            <span class="settings-desc">Automatically synchronize copied text between devices</span>
+        <div class="clipboard-toolbar">
+          <div class="search-input-wrap">
+            <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+            </svg>
+            <input type="search" id="clipboardSearch" class="search-input" placeholder="Filter clipboard history…" aria-label="Filter clipboard history" />
           </div>
-          <label class="apple-switch">
-            <input type="checkbox" id="settingSyncText" checked />
-            <span class="switch-slider"></span>
-          </label>
-        </div>
-
-        <div class="settings-row">
-          <div class="settings-label">
-            <span class="settings-title">Sync Images</span>
-            <span class="settings-desc">Automatically synchronize copied images</span>
-          </div>
-          <label class="apple-switch">
-            <input type="checkbox" id="settingSyncImages" checked />
-            <span class="switch-slider"></span>
-          </label>
-        </div>
-
-        <div class="settings-row">
-          <div class="settings-label">
-            <span class="settings-title">Sync Files</span>
-            <span class="settings-desc">Allow new file transfers in both directions</span>
-          </div>
-          <label class="apple-switch">
-            <input type="checkbox" id="settingSyncFiles" checked />
-            <span class="switch-slider"></span>
-          </label>
-        </div>
-
-        <div class="settings-row">
-          <div class="settings-label">
-            <span class="settings-title">History Limit</span>
-            <span class="settings-desc">Maximum number of clipboard items to store</span>
-          </div>
-          <input type="number" class="settings-input" id="settingMaxHistory" min="1" max="200" value="50" />
-        </div>
-      </div>
-
-      <div class="section-header" style="margin-top: 24px;">
-        <h2 class="section-title">Security</h2>
-      </div>
-
-      <div class="settings-group">
-        <div class="settings-row">
-          <div class="settings-label">
-            <span class="settings-title">Trusted devices</span>
-            <span class="settings-desc">QR codes work once and expire after five minutes. Disconnect all removes every device and requires pairing again.</span>
+          <div class="segmented-filter" role="group" aria-label="Filter by clipboard type">
+            <button type="button" class="clip-filter-btn active" data-filter="all">All</button>
+            <button type="button" class="clip-filter-btn" data-filter="text">Text</button>
+            <button type="button" class="clip-filter-btn" data-filter="image">Images</button>
           </div>
         </div>
-        <div class="settings-row"><button class="btn btn-ghost btn-sm" id="newPairingBtn">New pairing code</button><button class="btn btn-ghost btn-sm" id="disconnectAllBtn">Disconnect all</button></div>
-        <div id="trustedDevices" aria-live="polite"></div>
-        <div class="settings-row"><div class="settings-label"><label class="settings-title" for="settingRemoteAccess">Allow remote access</label><span class="settings-desc">Turn off to disconnect devices and block remote reads and writes. Pausing sync only stops new transfers.</span></div><label class="apple-switch"><input type="checkbox" id="settingRemoteAccess" checked><span class="switch-slider"></span></label></div>
-        <div class="settings-row"><label class="settings-label" for="settingClipboardTtl">Clipboard expiry (minutes)</label><input class="settings-input" type="number" id="settingClipboardTtl" min="1" max="1440" value="15"></div>
-        <div class="settings-row"><label class="settings-label" for="settingFileTtl">File sharing expiry (hours)</label><input class="settings-input" type="number" id="settingFileTtl" min="1" max="720" value="24"></div>
-        <div class="settings-row"><label class="settings-label" for="settingStorageQuota">Shared storage limit (MB)</label><input class="settings-input" type="number" id="settingStorageQuota" min="500" max="102400" value="2048"></div>
-        <div class="settings-footnote"><p>Expired file shares stay saved on Windows. Delete saved copies in Files to free up space.</p><p>Executables, scripts, shortcuts, and macro-enabled documents are blocked.</p><p>Up to two uploads at once. Maximum file size: 500 MB.</p></div>
-      </div>
-    </section>
 
-  </main>
+        <div class="clipboard-list" id="clipboardList">
+          <!-- Items rendered by JS -->
+        </div>
 
-  <!-- ====== Footer ====== -->
+        <div class="empty-state" id="clipboardEmpty">
+          <svg class="empty-icon" viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2" />
+            <rect x="8" y="2" width="8" height="4" rx="1" />
+            <line x1="9" y1="12" x2="15" y2="12" opacity="0.4" />
+            <line x1="9" y1="16" x2="13" y2="16" opacity="0.3" />
+          </svg>
+          <p class="empty-title" id="clipboardEmptyTitle">No clipboard items yet</p>
+          <p class="empty-subtitle" id="clipboardEmptySub">Copy text or images — they'll appear here automatically</p>
+        </div>
+      </section>
+
+      <!-- Files Tab -->
+      <section class="tab-panel" id="panel-files" role="tabpanel">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Shared &amp; Received Files</h2>
+            <p class="section-subtitle" id="filesMetaSubtitle">Up to 500 MB per file · Shares expire after 24h</p>
+          </div>
+          <div class="section-actions">
+            <label class="file-sort-control" for="fileSortSelect">
+              <span class="sr-only">Sort files</span>
+              <select class="file-sort-select chrome-btn" id="fileSortSelect" aria-label="Sort files">
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="name-asc">Name A–Z</option>
+                <option value="name-desc">Name Z–A</option>
+                <option value="size-desc">Largest first</option>
+                <option value="size-asc">Smallest first</option>
+              </select>
+            </label>
+            <button class="btn btn-accent btn-sm" id="sendFilesBtn">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              Share File with Mobile
+            </button>
+          </div>
+        </div>
+
+        <div class="file-dropzone" id="fileDropzone" role="button" tabindex="0" aria-label="Drop files here or click to share with connected devices">
+          <div class="dropzone-left">
+            <div class="dropzone-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+            </div>
+            <div>
+              <p class="dropzone-title">Drop files here to share with connected phones</p>
+              <p class="dropzone-sub">Executables, scripts, OneNote &amp; macro Office files are automatically blocked</p>
+            </div>
+          </div>
+          <span class="dropzone-quota" id="dropzoneQuota">0 / 2,048 MB</span>
+        </div>
+
+        <div class="files-list" id="filesList">
+          <!-- Items rendered by JS -->
+        </div>
+
+        <div class="empty-state" id="filesEmpty">
+          <svg class="empty-icon" viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <line x1="9" y1="13" x2="15" y2="13" opacity="0.4" />
+            <line x1="9" y1="17" x2="13" y2="17" opacity="0.3" />
+          </svg>
+          <p class="empty-title">No files shared or received yet</p>
+          <p class="empty-subtitle">Drop files above, click "Share File with Mobile", or send files from your iPhone</p>
+        </div>
+      </section>
+
+      <!-- Settings Tab -->
+      <section class="tab-panel" id="panel-settings" role="tabpanel">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Preferences &amp; Security</h2>
+            <p class="section-subtitle">Changes broadcast immediately to connected devices</p>
+          </div>
+        </div>
+
+        <div class="settings-group surface-card">
+          <div class="settings-row">
+            <div class="settings-label">
+              <span class="settings-title">Sync Text Clipboard</span>
+              <span class="settings-desc">Automatically synchronize copied text up to 1 MiB</span>
+            </div>
+            <label class="apple-switch">
+              <input type="checkbox" id="settingSyncText" checked />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+
+          <div class="settings-row">
+            <div class="settings-label">
+              <span class="settings-title">Sync Images</span>
+              <span class="settings-desc">Automatically synchronize copied PNG/JPEG images up to 20 MiB</span>
+            </div>
+            <label class="apple-switch">
+              <input type="checkbox" id="settingSyncImages" checked />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+
+          <div class="settings-row">
+            <div class="settings-label">
+              <span class="settings-title">Sync Files</span>
+              <span class="settings-desc">Allow two-way file transfers up to 500 MB</span>
+            </div>
+            <label class="apple-switch">
+              <input type="checkbox" id="settingSyncFiles" checked />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+
+          <div class="settings-row">
+            <div class="settings-label">
+              <label class="settings-title" for="settingRemoteAccess">Allow remote access</label>
+              <span class="settings-desc">Master switch — blocks all remote reads, writes, and pairing while retaining trusted devices</span>
+            </div>
+            <label class="apple-switch">
+              <input type="checkbox" id="settingRemoteAccess" checked />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="limits-grid">
+          <div class="limit-card surface-card">
+            <label class="limit-label" for="settingMaxHistory">History Limit</label>
+            <div class="limit-control-row">
+              <input type="number" class="settings-input" id="settingMaxHistory" min="1" max="200" value="50" />
+              <span class="limit-unit">items (1–200)</span>
+            </div>
+          </div>
+          <div class="limit-card surface-card">
+            <label class="limit-label" for="settingClipboardTtl">Clipboard Expiry</label>
+            <div class="limit-control-row">
+              <input type="number" class="settings-input" id="settingClipboardTtl" min="1" max="1440" value="15" />
+              <span class="limit-unit">minutes</span>
+            </div>
+          </div>
+          <div class="limit-card surface-card">
+            <label class="limit-label" for="settingFileTtl">File Sharing Expiry</label>
+            <div class="limit-control-row">
+              <input type="number" class="settings-input" id="settingFileTtl" min="1" max="720" value="24" />
+              <span class="limit-unit">hours</span>
+            </div>
+          </div>
+          <div class="limit-card surface-card">
+            <label class="limit-label" for="settingStorageQuota">Shared Storage Limit</label>
+            <div class="limit-control-row">
+              <input type="number" class="settings-input" id="settingStorageQuota" min="500" max="102400" value="2048" />
+              <span class="limit-unit">MB</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Network Interface Selector Card -->
+        <div class="settings-group surface-card" id="networkSettingsCard">
+          <div class="settings-row settings-network-row">
+            <div class="settings-label">
+              <label class="settings-title" for="networkAdapterSelect">Network Interface</label>
+              <span class="settings-desc" id="networkAdapterSummary">Automatic adapter selection · Changing restarts QuickClip</span>
+            </div>
+            <select id="networkAdapterSelect" class="file-sort-select chrome-btn" aria-label="Select network interface">
+              <option value="">Automatic</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="section-header section-header--spaced">
+          <div>
+            <h2 class="section-title">Trusted Devices</h2>
+            <p class="section-subtitle">Up to 20 devices · Unused credentials expire after 90 days</p>
+          </div>
+          <div class="section-actions">
+            <button class="btn chrome-btn btn-sm" id="newPairingBtn">New pairing code</button>
+            <button class="btn chrome-btn btn-sm btn-danger-text" id="disconnectAllBtn">Disconnect all</button>
+          </div>
+        </div>
+
+        <div class="settings-group surface-card">
+          <div id="trustedDevices" aria-live="polite"></div>
+          <div class="settings-footnote">
+            <p>Expired file shares stay saved on Windows. Delete saved copies in Files to reclaim quota space.</p>
+            <p>Executables, scripts, shortcuts, OneNote, and macro-enabled Office files are blocked. Up to two uploads at once (500 MB max).</p>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- ====== Brushed Status Footer ====== -->
   <footer class="app-footer">
-    <span class="footer-item" id="footerPort">Port: —</span>
-    <span class="footer-divider">·</span>
-    <span class="footer-item" id="footerIP">IP: —</span>
+    <div class="footer-left">
+      <span class="footer-led" aria-hidden="true"></span>
+      <span class="footer-item" id="footerAdapter" hidden></span>
+      <span class="footer-item" id="footerIP">IP: —</span>
+      <span class="footer-divider">·</span>
+      <span class="footer-item" id="footerPort">Port: —</span>
+    </div>
+    <span class="footer-right">mDNS active · Tray running</span>
   </footer>
 
   <div class="toast-container" id="toastContainer"></div>
+
+  <!-- ====== Password Change Device Review Modal ====== -->
   <dialog id="passwordDeviceReview" class="password-review" aria-labelledby="passwordReviewTitle">
-    <h2 id="passwordReviewTitle">Change password</h2>
-    <p>Keep or remove devices and adjust permissions before saving. Removed devices must pair again.</p>
-    <div class="review-actions"><button type="button" class="btn btn-ghost btn-sm" id="reviewKeepAll">Keep all</button><button type="button" class="btn btn-ghost btn-sm" id="reviewRemoveAll">Remove all</button></div>
-    <div id="passwordReviewDevices"></div>
-    <p id="passwordReviewError" role="alert"></p>
-    <div class="review-actions review-footer"><button type="button" class="btn btn-ghost" id="reviewCancel">Cancel</button><button type="button" class="btn btn-accent" id="reviewApply">Save changes</button></div>
+    <div class="review-header">
+      <h2 id="passwordReviewTitle">Change password</h2>
+      <p>Keep or remove devices and adjust permissions before saving. Removed devices must pair again.</p>
+    </div>
+    <div class="review-body">
+      <div class="review-actions">
+        <button type="button" class="btn chrome-btn btn-sm" id="reviewKeepAll">Keep all</button>
+        <button type="button" class="btn chrome-btn btn-sm" id="reviewRemoveAll">Remove all</button>
+      </div>
+      <div id="passwordReviewDevices"></div>
+      <p id="passwordReviewError" role="alert"></p>
+    </div>
+    <div class="review-actions review-footer">
+      <button type="button" class="btn chrome-btn" id="reviewCancel">Cancel</button>
+      <button type="button" class="btn btn-accent" id="reviewApply">Save changes</button>
+    </div>
   </dialog>
 
   <script src="../pwa/file-preview.js"></script>

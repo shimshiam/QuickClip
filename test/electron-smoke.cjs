@@ -164,7 +164,11 @@ app.whenReady().then(async () => {
       const invitation = server.devices.invite(policy.get().requirePasscode ? savedPasswordHash : '');
       const qr = await require('../src/main/network').generateQRCode(base, invitation.token);
       return qr;
-    }, 'get-status': () => ({ ip: '127.0.0.1', port: 8443, deviceCount: 1 }),
+    }, 'get-status': () => ({ ip: '127.0.0.1', port: 8443, deviceCount: 1, adapterName: 'Wi-Fi', paused: policy.get().paused }),
+    'get-sync-paused': () => policy.get().paused,
+    'set-sync-paused': (_event, paused) => { policy.pause(paused); api.broadcastSettings(); return policy.get().paused; },
+    'get-storage-usage': () => fileManager.getStorageUsage(),
+    'get-network-interfaces': () => ({ candidates: [{ name: 'Wi-Fi', address: '127.0.0.1' }], preferred: null, activeIP: '127.0.0.1', port: 8443 }),
     'get-history': monitor.getHistory, 'get-files': () => fileManager.listFiles(), 'get-settings': () => ({ ...policy.get(), hasPairingPassword: !!savedPasswordHash }),
     'get-server-info': () => ({}),
     'get-trusted-devices': () => server.devices.list().map(device => ({ ...device,
@@ -180,7 +184,7 @@ app.whenReady().then(async () => {
     },
   };
   for (const [name, handler] of Object.entries(handlers)) ipcMain.handle(name, handler);
-  desktop = new BrowserWindow({ show: false, width: 520, height: 740, webPreferences: {
+  desktop = new BrowserWindow({ show: false, width: 820, height: 800, webPreferences: {
     offscreen: true, preload: path.resolve(__dirname, '../src/main/preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
   } });
   desktop.webContents.on('console-message', (_event, level, message) => { if (level >= 3) errors.push(message); });
@@ -198,6 +202,7 @@ app.whenReady().then(async () => {
   await new Promise(resolve => setTimeout(resolve, 400));
   fs.writeFileSync(path.resolve(__dirname, '../.test-output/pairing-password-dark.png'), (await desktop.webContents.capturePage()).toPNG());
   await desktop.webContents.executeJavaScript("document.documentElement.classList.remove('dark-mode')");
+  desktop.setSize(820, 680);
   const offline = server.devices.pair(server.devices.invite().token, 'iPad · Safari');
   const previousPasswordHash = savedPasswordHash;
   await desktop.webContents.executeJavaScript("document.querySelector('#pairingPassword').value = 'Changed password!'; document.querySelector('#pairingPasswordForm').requestSubmit()");
@@ -257,16 +262,16 @@ app.whenReady().then(async () => {
   await new Promise(resolve => setTimeout(resolve, 500));
   fs.writeFileSync(path.join(out, 'phone-files-current.png'), (await phone.webContents.capturePage()).toPNG());
   await phone.webContents.executeJavaScript("document.querySelector('[data-tab=clipboard]').click()");
-  desktop.setSize(720, 760);
+  desktop.setSize(820, 620);
   await desktop.reload();
   await eventually(desktop, "document.body.textContent.includes('Project notes')");
   for (const tab of ['clipboard', 'files', 'settings']) {
-    if (tab === 'settings') desktop.setSize(620, 1180);
+    if (tab === 'settings') desktop.setSize(820, 1020);
     await desktop.webContents.executeJavaScript(`document.querySelector('[data-tab=${tab}]').click()`);
     await new Promise(resolve => setTimeout(resolve, 600));
     fs.writeFileSync(path.join(out, 'windows-' + tab + '-current.png'), (await desktop.webContents.capturePage()).toPNG());
   }
-  desktop.setSize(520, 740);
+  desktop.setSize(820, 680);
   await desktop.webContents.executeJavaScript("document.querySelector('[data-tab=pair]').click(); document.querySelector('.connection-badge').click()");
   await new Promise(resolve => setTimeout(resolve, 600));
   fs.writeFileSync(path.join(out, 'windows-devices-current.png'), (await desktop.webContents.capturePage()).toPNG());

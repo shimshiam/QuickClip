@@ -1,66 +1,82 @@
 // ============================================================
-// QuickClip — Renderer UI Logic (Apple White & Blue Theme)
+// QuickClip — Desktop Renderer UI Logic (Modern Brushed)
 // Uses the window.quickclip preload API
 // ============================================================
 
 (() => {
   'use strict';
 
-  // ---------- DOM References ----------
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => document.querySelectorAll(sel);
 
   const dom = {
-    // Header
-    statusDot:       $('#statusDot'),
-    statusText:      $('#statusText'),
-    connectionBadge: $('#connectionBadge'),
+    statusDot:            $('#statusDot'),
+    statusText:           $('#statusText'),
+    connectionBadge:      $('#connectionBadge'),
+    pauseSyncBtn:         $('#pauseSyncBtn'),
+    pauseSyncLabel:       $('#pauseSyncLabel'),
+    pausedBanner:         $('#pausedBanner'),
+    resumeFromBanner:     $('#resumeFromBanner'),
 
-    // Tabs
-    tabBtns:         $$('.tab-btn'),
-    tabIndicator:    $('#tabIndicator'),
-    tabPanels:       $$('.tab-panel'),
+    tabBtns:              $$('.tab-btn'),
+    tabPanels:            $$('.tab-panel'),
+    navClipboardCount:    $('#navClipboardCount'),
+    navFilesCount:        $('#navFilesCount'),
 
-    // Pair
-    qrImage:         $('#qrCodeImage'),
-    qrPlaceholder:   $('#qrPlaceholder'),
-    serverUrl:       $('#serverUrl'),
-    serverUrlWrap:   $('#serverUrlWrap'),
-    downloadCaBtn:   $('#downloadCaBtn'),
-    setupToggle:     $('#setupToggle'),
-    setupContent:    $('#setupContent'),
+    railStorageUsed:      $('#railStorageUsed'),
+    railStorageBar:       $('#railStorageBar'),
+    railStorageQuota:     $('#railStorageQuota'),
+    dropzoneQuota:        $('#dropzoneQuota'),
 
-    // Clipboard
-    clipboardList:   $('#clipboardList'),
-    clipboardEmpty:  $('#clipboardEmpty'),
-    clearHistoryBtn: $('#clearHistoryBtn'),
+    qrImage:              $('#qrCodeImage'),
+    qrPlaceholder:        $('#qrPlaceholder'),
+    pairStatusPill:       $('#pairStatusPill'),
+    regenPairingBtn:      $('#regenPairingBtn'),
+    serverUrl:            $('#serverUrl'),
+    serverUrlWrap:        $('#serverUrlWrap'),
+    downloadCaBtn:        $('#downloadCaBtn'),
+    setupToggle:          $('#setupToggle'),
+    setupContent:         $('#setupContent'),
 
-    // Files
-    filesList:       $('#filesList'),
-    filesEmpty:      $('#filesEmpty'),
-    sendFilesBtn:    $('#sendFilesBtn'),
-    fileSortSelect:  $('#fileSortSelect'),
+    clipboardList:        $('#clipboardList'),
+    clipboardEmpty:       $('#clipboardEmpty'),
+    clipboardEmptyTitle:  $('#clipboardEmptyTitle'),
+    clipboardEmptySub:    $('#clipboardEmptySub'),
+    clipboardSearch:      $('#clipboardSearch'),
+    clipFilterBtns:       $$('.clip-filter-btn'),
+    clipboardMetaSub:     $('#clipboardMetaSubtitle'),
+    clearHistoryBtn:      $('#clearHistoryBtn'),
 
-    // Settings
-    settingSyncText:   $('#settingSyncText'),
-    settingSyncImages: $('#settingSyncImages'),
-    settingSyncFiles:  $('#settingSyncFiles'),
-    settingMaxHistory: $('#settingMaxHistory'),
-    settingToken:      $('#settingToken'),
-    copyTokenBtn:      $('#copyTokenBtn'),
+    filesList:            $('#filesList'),
+    filesEmpty:           $('#filesEmpty'),
+    fileDropzone:         $('#fileDropzone'),
+    sendFilesBtn:         $('#sendFilesBtn'),
+    fileSortSelect:       $('#fileSortSelect'),
+    filesMetaSub:         $('#filesMetaSubtitle'),
 
-    // Toast
-    toastContainer:  $('#toastContainer'),
+    settingSyncText:      $('#settingSyncText'),
+    settingSyncImages:    $('#settingSyncImages'),
+    settingSyncFiles:     $('#settingSyncFiles'),
+    settingMaxHistory:    $('#settingMaxHistory'),
+    networkAdapterSelect: $('#networkAdapterSelect'),
+    networkAdapterSummary:$('#networkAdapterSummary'),
+    networkSettingsCard:  $('#networkSettingsCard'),
 
-    // Footer
-    footerPort:      $('#footerPort'),
-    footerIP:        $('#footerIP'),
+    toastContainer:       $('#toastContainer'),
+    footerAdapter:        $('#footerAdapter'),
+    footerPort:           $('#footerPort'),
+    footerIP:             $('#footerIP'),
   };
+
+  let allClipboardItems = [];
+  let activeClipFilter = 'all';
+  let clipSearchQuery = '';
+  let syncPaused = false;
 
   // ---------- Toast Notifications ----------
   function showToast(message, type = 'success') {
     if (!dom.toastContainer) return;
-    const existing = [...dom.toastContainer.children].find(node => node.dataset.message === message);
+    const existing = [...dom.toastContainer.children].find((node) => node.dataset.message === message);
     if (existing) existing.remove();
     while (dom.toastContainer.children.length >= 2) dom.toastContainer.firstElementChild.remove();
     const toast = document.createElement('div');
@@ -80,21 +96,17 @@
     }, 2800);
   }
 
-  // ---------- Tab Switching ----------
-  function positionIndicator(btn) {
-    if (!btn || !dom.tabIndicator) return;
-    const rect = btn.getBoundingClientRect();
-    const navRect = btn.closest('.tab-list').getBoundingClientRect();
-    dom.tabIndicator.style.left = `${rect.left - navRect.left}px`;
-    dom.tabIndicator.style.width = `${rect.width}px`;
+  function cleanIpcError(err, fallback) {
+    const clean = String(err?.message || '').replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '');
+    return clean || fallback;
   }
 
+  // ---------- Tab Switching ----------
   function switchTab(tabName) {
     dom.tabBtns.forEach((btn) => {
       const isActive = btn.dataset.tab === tabName;
       btn.classList.toggle('active', isActive);
       btn.setAttribute('aria-selected', String(isActive));
-      if (isActive) positionIndicator(btn);
     });
 
     dom.tabPanels.forEach((panel) => {
@@ -108,33 +120,79 @@
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 
-  requestAnimationFrame(() => {
-    const activeBtn = $('.tab-btn.active');
-    if (activeBtn) positionIndicator(activeBtn);
-  });
+  // ---------- Pause / Resume Sync ----------
+  function renderPauseState(paused) {
+    syncPaused = Boolean(paused);
+    if (dom.pauseSyncBtn) {
+      dom.pauseSyncBtn.setAttribute('aria-pressed', String(syncPaused));
+    }
+    if (dom.pauseSyncLabel) {
+      dom.pauseSyncLabel.textContent = syncPaused ? 'Paused' : 'Sync Active';
+    }
+    if (dom.pausedBanner) {
+      dom.pausedBanner.hidden = !syncPaused;
+    }
+  }
 
-  window.addEventListener('resize', () => {
-    const activeBtn = $('.tab-btn.active');
-    if (activeBtn) positionIndicator(activeBtn);
-  });
+  async function toggleSyncPaused(nextValue) {
+    if (typeof window.quickclip.setSyncPaused !== 'function') return;
+    const target = typeof nextValue === 'boolean' ? nextValue : !syncPaused;
+    try {
+      const updated = await window.quickclip.setSyncPaused(target);
+      renderPauseState(updated);
+      showToast(updated ? 'Sync paused' : 'Sync resumed');
+    } catch (_) {
+      showToast('Could not change pause state', 'error');
+    }
+  }
 
-  // ---------- QR Code & Server URL ----------
+  if (dom.pauseSyncBtn) dom.pauseSyncBtn.addEventListener('click', () => toggleSyncPaused());
+  if (dom.resumeFromBanner) dom.resumeFromBanner.addEventListener('click', () => toggleSyncPaused(false));
+
+  // ---------- QR Code & Live Expiry Countdown ----------
   let pairingBusy = false;
   let pairingExpiry;
+  let pairingCountdown;
+  let pairingExpiresAt = 0;
+
+  function updatePairCountdown() {
+    if (!dom.pairStatusPill) return;
+    if (!pairingExpiresAt) {
+      dom.pairStatusPill.classList.remove('live');
+      dom.pairStatusPill.textContent = 'Ready to pair';
+      return;
+    }
+    const leftSec = Math.max(0, Math.ceil((pairingExpiresAt - Date.now()) / 1000));
+    if (leftSec <= 0) {
+      clearPairingCode();
+      return;
+    }
+    const mins = Math.floor(leftSec / 60);
+    const secs = String(leftSec % 60).padStart(2, '0');
+    dom.pairStatusPill.classList.add('live');
+    dom.pairStatusPill.textContent = `Active · ${mins}:${secs} left`;
+  }
+
   function clearPairingCode() {
     clearTimeout(pairingExpiry);
+    clearInterval(pairingCountdown);
+    pairingExpiresAt = 0;
     dom.qrImage.removeAttribute('src');
     dom.qrImage.classList.remove('loaded');
     $('#qrPlaceholderText').textContent = 'Create pairing code';
     $('#createPairingBtn').setAttribute('aria-label', 'Create pairing code');
+    if (dom.regenPairingBtn) dom.regenPairingBtn.textContent = 'Create Code';
+    updatePairCountdown();
   }
+
   async function loadQRCode() {
     if (pairingBusy) return;
     pairingBusy = true;
     clearPairingCode();
-    const buttons = [$('#createPairingBtn'), $('#newPairingBtn'), $('#requirePasscode')];
-    buttons.forEach(button => { button.disabled = true; button.setAttribute('aria-busy', 'true'); });
+    const buttons = [$('#createPairingBtn'), dom.regenPairingBtn, $('#newPairingBtn'), $('#requirePasscode')].filter(Boolean);
+    buttons.forEach((button) => { button.disabled = true; button.setAttribute('aria-busy', 'true'); });
     $('#qrPlaceholderText').textContent = 'Creating pairing code…';
+    if (dom.regenPairingBtn) dom.regenPairingBtn.textContent = 'Creating…';
     $('#newPairingBtn').textContent = 'Creating pairing code…';
     try {
       const qrDataUrl = await window.quickclip.getQRCode();
@@ -142,6 +200,10 @@
       dom.qrImage.src = qrDataUrl.qr || qrDataUrl;
       dom.qrImage.classList.add('loaded');
       $('#createPairingBtn').setAttribute('aria-label', 'Create a new pairing code');
+      if (dom.regenPairingBtn) dom.regenPairingBtn.textContent = 'Regenerate Code';
+      pairingExpiresAt = Date.now() + 5 * 60 * 1000;
+      updatePairCountdown();
+      pairingCountdown = setInterval(updatePairCountdown, 1000);
       pairingExpiry = setTimeout(clearPairingCode, 5 * 60 * 1000);
       showToast('Pairing code ready. Scan it within five minutes.');
     } catch (err) {
@@ -149,11 +211,14 @@
       showToast(err.message || 'Could not create a pairing code. Try again.', 'error');
     } finally {
       pairingBusy = false;
-      buttons.forEach(button => { button.disabled = false; button.removeAttribute('aria-busy'); });
+      buttons.forEach((button) => { button.disabled = false; button.removeAttribute('aria-busy'); });
       $('#newPairingBtn').textContent = 'New pairing code';
+      if (dom.regenPairingBtn && !pairingExpiresAt) dom.regenPairingBtn.textContent = 'Create Code';
     }
   }
+
   $('#createPairingBtn').addEventListener('click', loadQRCode);
+  if (dom.regenPairingBtn) dom.regenPairingBtn.addEventListener('click', loadQRCode);
 
   if (dom.serverUrlWrap) {
     dom.serverUrlWrap.addEventListener('click', async () => {
@@ -167,11 +232,82 @@
     });
   }
 
+  // ---------- Storage Quota Meter ----------
+  async function refreshStorageUsage() {
+    if (typeof window.quickclip.getStorageUsage !== 'function') return;
+    try {
+      const info = await window.quickclip.getStorageUsage();
+      if (!info || !Number.isFinite(info.quotaBytes)) return;
+      const usedMB = Math.round(info.usedBytes / (1024 * 1024));
+      const quotaMB = Math.max(1, Math.round(info.quotaBytes / (1024 * 1024)));
+      const pct = Math.min(100, Math.round((info.usedBytes / info.quotaBytes) * 100));
+      const usedLabel = info.usedBytes < 1024 * 1024 ? formatBytes(info.usedBytes) : `${usedMB.toLocaleString()} MB`;
+      if (dom.railStorageUsed) dom.railStorageUsed.textContent = usedLabel;
+      if (dom.railStorageBar) dom.railStorageBar.style.width = `${pct}%`;
+      if (dom.railStorageQuota) dom.railStorageQuota.textContent = `of ${quotaMB.toLocaleString()} MB · 256 MB floor`;
+      if (dom.dropzoneQuota) dom.dropzoneQuota.textContent = `${usedLabel} / ${quotaMB.toLocaleString()} MB`;
+    } catch (_) { /* optional in minimal smoke harnesses */ }
+  }
+
+  // ---------- Network Adapter Selector ----------
+  async function refreshNetworkAdapters() {
+    if (typeof window.quickclip.getNetworkInterfaces !== 'function' || !dom.networkAdapterSelect) return;
+    try {
+      const state = await window.quickclip.getNetworkInterfaces();
+      if (!state) return;
+      const candidates = Array.isArray(state.candidates) ? state.candidates : [];
+      const select = dom.networkAdapterSelect;
+      const currentVal = state.preferred ? `${state.preferred.name}|${state.preferred.address}` : '';
+      select.replaceChildren();
+      const autoOpt = document.createElement('option');
+      autoOpt.value = '';
+      autoOpt.textContent = 'Automatic';
+      select.append(autoOpt);
+      for (const entry of candidates) {
+        const opt = document.createElement('option');
+        opt.value = `${entry.name}|${entry.address}`;
+        opt.textContent = `${entry.name} (${entry.address})`;
+        select.append(opt);
+      }
+      if (currentVal && ![...select.options].some((o) => o.value === currentVal)) {
+        const missing = document.createElement('option');
+        missing.value = currentVal;
+        missing.textContent = `${state.preferred.name} (unavailable)`;
+        select.append(missing);
+      }
+      select.value = currentVal;
+      if (dom.networkAdapterSummary) {
+        const activeEntry = candidates.find((c) => c.address === state.activeIP);
+        const label = activeEntry ? `${activeEntry.name} (${state.activeIP}:${state.port})` : `${state.activeIP}:${state.port}`;
+        dom.networkAdapterSummary.textContent = `${label} · ${state.preferred ? 'Manual override' : 'Auto-selected'} · Changing restarts QuickClip`;
+      }
+    } catch (_) {
+      if (dom.networkSettingsCard) dom.networkSettingsCard.hidden = true;
+    }
+  }
+
+  if (dom.networkAdapterSelect) {
+    dom.networkAdapterSelect.addEventListener('change', async () => {
+      if (typeof window.quickclip.selectNetworkInterface !== 'function') return;
+      const val = dom.networkAdapterSelect.value;
+      const preferred = val ? { name: val.split('|')[0], address: val.split('|').slice(1).join('|') } : null;
+      if (!window.confirm('Changing the network interface saves your choice and restarts QuickClip. Continue?')) {
+        await refreshNetworkAdapters();
+        return;
+      }
+      try {
+        await window.quickclip.selectNetworkInterface(preferred);
+      } catch (err) {
+        showToast(cleanIpcError(err, 'Could not change network interface'), 'error');
+        await refreshNetworkAdapters();
+      }
+    });
+  }
+
   // ---------- Connection Status ----------
   async function refreshStatus() {
     try {
       const status = await window.quickclip.getStatus();
-
       const count = status.deviceCount || status.connectedDevices || 0;
       const isConnected = count > 0;
       if (dom.statusDot) dom.statusDot.className = `status-dot ${isConnected ? 'connected' : 'disconnected'}`;
@@ -180,8 +316,16 @@
           ? `${count} Device${count > 1 ? 's' : ''}`
           : 'No Devices';
       }
+      if (typeof status.paused === 'boolean') renderPauseState(status.paused);
 
-      // Footer & Pair URL
+      if (dom.footerAdapter) {
+        if (status.adapterName) {
+          dom.footerAdapter.textContent = `${status.adapterName} ·`;
+          dom.footerAdapter.hidden = false;
+        } else {
+          dom.footerAdapter.hidden = true;
+        }
+      }
       if (status.port && dom.footerPort) dom.footerPort.textContent = `Port: ${status.port}`;
       const ip = status.ip || status.localIP;
       if (ip && dom.footerIP) dom.footerIP.textContent = `IP: ${ip}`;
@@ -204,11 +348,18 @@
       $('#settingRemoteAccess').checked = settings.remoteAccess !== false;
       $('#requirePasscode').checked = settings.requirePasscode === true;
       $('#pairingPasswordForm').hidden = !settings.requirePasscode;
-      $('#pairingPasswordStatus').textContent = settings.hasPairingPassword ? 'Leave blank to keep your current password.' : 'Set a password to enable protected joining.';
-      $('#settingClipboardTtl').value = settings.clipboardTtlMinutes || 15;
-      $('#settingFileTtl').value = settings.fileTtlHours || 24;
+      $('#pairingPasswordStatus').textContent = settings.hasPairingPassword
+        ? 'Password saved. Leave blank to keep it.'
+        : 'Set a password to enable protected joining.';
+      const clipTtl = settings.clipboardTtlMinutes || 15;
+      const fileTtl = settings.fileTtlHours || 24;
+      $('#settingClipboardTtl').value = clipTtl;
+      $('#settingFileTtl').value = fileTtl;
       $('#settingStorageQuota').value = settings.storageQuotaMB || 2048;
+      if (dom.clipboardMetaSub) dom.clipboardMetaSub.textContent = `Session-only · Auto-expires after ${clipTtl} min`;
+      if (dom.filesMetaSub) dom.filesMetaSub.textContent = `Up to 500 MB per file · Shares expire after ${fileTtl}h`;
       await refreshDevices();
+      await refreshStorageUsage();
     } catch (err) {
       console.error('Failed to refresh settings:', err);
     }
@@ -228,6 +379,9 @@
       };
       if (!await window.quickclip.updateSettings(updated)) throw new Error('Settings could not be saved');
       await refreshHistory();
+      await refreshStorageUsage();
+      if (dom.clipboardMetaSub) dom.clipboardMetaSub.textContent = `Session-only · Auto-expires after ${updated.clipboardTtlMinutes} min`;
+      if (dom.filesMetaSub) dom.filesMetaSub.textContent = `Up to 500 MB per file · Shares expire after ${updated.fileTtlHours}h`;
       showToast('Preferences saved');
     } catch (err) {
       console.error('Failed to update settings:', err);
@@ -236,69 +390,91 @@
     }
   }
 
-  function permissionIcon(key, enabled) {
-    const paths = key === 'access' ? '<path d="m6 6 12 12M18 6 6 18"/>' : key === 'view' ? (enabled
-        ? '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>'
-        : '<path d="m3 3 18 18M10.6 5.1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-3 3.8M6.2 6.2A20 20 0 0 0 2 12s3.5 7 10 7a12 12 0 0 0 5.8-1.5M10 10a3 3 0 0 0 4 4"/>')
-      : enabled ? '<path d="m15 5 4 4M4 20l5-1L20 8a2.8 2.8 0 0 0-4-4L5 15l-1 5Z"/>'
-        : '<path d="m15 5 4 4M13 7l3-3a2.8 2.8 0 0 1 4 4l-4 4-3-1 1-3-1-1ZM10 11l-5 4-1 5 5-1 4-5-3 1 1-3-1-1Z"/>';
-    return '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + '</svg>';
+  // Clear labeled permission pill markup (replaces ambiguous icon-only [X][Eye][Pencil])
+  function permissionPillContent(title, enabled) {
+    return enabled ? `✓ ${title}` : `${title} Off`;
   }
 
   function reviewPasswordDevices(update, devices) {
     const dialog = $('#passwordDeviceReview'), list = $('#passwordReviewDevices');
-    const rows = devices.map(device => ({ id: device.id, keep: true,
-      originalPermissions: { ...device.permissions }, permissions: { ...device.permissions } }));
+    const rows = devices.map((device) => ({
+      id: device.id,
+      keep: true,
+      originalPermissions: { ...device.permissions },
+      permissions: { ...device.permissions },
+    }));
     function render() {
       list.replaceChildren();
       rows.forEach((row, index) => {
-        const device = devices[index], section = document.createElement('div');
+        const device = devices[index];
+        const section = document.createElement('div');
         section.className = 'review-device';
-        const name = document.createElement('strong'); name.className = 'review-device-name';
+
+        const top = document.createElement('div');
+        top.className = 'review-device-top';
+        const name = document.createElement('strong');
+        name.className = 'review-device-name';
         name.textContent = device.name + (device.connected ? ' · Connected' : ' · Offline');
         name.title = pairedLabel(device);
-        const controls = document.createElement('div'); controls.className = 'review-device-controls';
+
         const keep = document.createElement('button');
-        keep.type = 'button'; keep.className = 'review-keep';
+        keep.type = 'button';
+        keep.className = 'review-keep';
         keep.textContent = row.keep ? 'Keep' : 'Remove';
         keep.setAttribute('aria-pressed', String(row.keep));
         keep.setAttribute('aria-label', 'Keep ' + device.name);
         keep.onclick = () => { row.keep = !row.keep; render(); };
-        controls.append(keep);
+        top.append(name, keep);
+
+        const controls = document.createElement('div');
+        controls.className = 'review-device-controls';
         for (const [key, title] of [['access', 'Access'], ['view', 'View'], ['write', 'Write']]) {
           const control = document.createElement('button');
-          control.type = 'button'; control.className = 'device-permission';
+          control.type = 'button';
+          control.className = 'device-permission';
           control.dataset.permission = key;
-          control.innerHTML = permissionIcon(key, row.permissions[key]);
+          control.textContent = permissionPillContent(title, row.permissions[key]);
           control.setAttribute('aria-label', title + ' ' + device.name);
           control.setAttribute('aria-pressed', String(row.permissions[key]));
           control.title = title + ': ' + (row.permissions[key] ? 'on' : 'off');
           control.disabled = !row.keep || (key !== 'access' && !row.permissions.access);
           control.onclick = () => {
-            row.permissions[key] = !row.permissions[key]; render();
+            row.permissions[key] = !row.permissions[key];
+            render();
             list.children[index].querySelector('[data-permission="' + key + '"]').focus();
           };
           controls.append(control);
         }
-        section.append(name, controls); list.append(section);
+        section.append(top, controls);
+        list.append(section);
       });
     }
-    render(); $('#passwordReviewError').textContent = '';
-    return new Promise(resolve => {
+    render();
+    $('#passwordReviewError').textContent = '';
+    return new Promise((resolve) => {
       let saving = false;
-      dialog.oncancel = event => { if (saving) event.preventDefault(); };
+      dialog.oncancel = (event) => { if (saving) event.preventDefault(); };
       dialog.onclose = () => resolve(false);
       $('#reviewCancel').onclick = () => dialog.close();
-      $('#reviewKeepAll').onclick = () => { rows.forEach(row => { row.keep = true; }); render(); };
-      $('#reviewRemoveAll').onclick = () => { rows.forEach(row => { row.keep = false; }); render(); };
+      $('#reviewKeepAll').onclick = () => { rows.forEach((row) => { row.keep = true; }); render(); };
+      $('#reviewRemoveAll').onclick = () => { rows.forEach((row) => { row.keep = false; }); render(); };
       $('#reviewApply').onclick = async () => {
         saving = true;
-        dialog.querySelectorAll('button, input').forEach(node => { node.disabled = true; });
+        dialog.querySelectorAll('button, input').forEach((node) => { node.disabled = true; });
         try {
-          if (!await window.quickclip.updateSettings({ ...update, deviceReview: rows })) throw new Error('Could not apply changes. Cancel and reopen the review if devices or permissions changed.');
-          dialog.onclose = null; dialog.close(); resolve(true);
-        } catch (err) { $('#passwordReviewError').textContent = err.message; }
-        finally { saving = false; dialog.querySelectorAll('button').forEach(node => { node.disabled = false; }); render(); }
+          if (!await window.quickclip.updateSettings({ ...update, deviceReview: rows })) {
+            throw new Error('Could not apply changes. Cancel and reopen the review if devices or permissions changed.');
+          }
+          dialog.onclose = null;
+          dialog.close();
+          resolve(true);
+        } catch (err) {
+          $('#passwordReviewError').textContent = err.message;
+        } finally {
+          saving = false;
+          dialog.querySelectorAll('button').forEach((node) => { node.disabled = false; });
+          render();
+        }
       };
       dialog.showModal();
     });
@@ -320,17 +496,25 @@
       const update = { requirePasscode: toggle.checked };
       if (toggle.checked && input.value) update.pairingPassword = input.value;
       const devices = update.pairingPassword && settings.hasPairingPassword ? await window.quickclip.getTrustedDevices() : [];
-      if (devices.some(device => device.connected)) {
+      if (devices.length > 0) {
         if (!await reviewPasswordDevices(update, devices)) return;
-      } else if (!await window.quickclip.updateSettings(update)) throw new Error('Could not save joining password');
+      } else if (!await window.quickclip.updateSettings(update)) {
+        throw new Error('Could not save joining password');
+      }
       input.value = '';
       await refreshSettings();
       clearPairingCode();
       await loadQRCode();
       if (update.pairingPassword && event?.type === 'submit') showToast('Password saved');
-    } catch (err) { showToast(err.message, 'error'); await refreshSettings(); }
-    finally { toggle.disabled = false; $('#savePairingPassword').disabled = false; }
+    } catch (err) {
+      showToast(err.message, 'error');
+      await refreshSettings();
+    } finally {
+      toggle.disabled = false;
+      $('#savePairingPassword').disabled = false;
+    }
   }
+
   $('#requirePasscode').addEventListener('change', savePairingPassword);
   $('#pairingPasswordForm').addEventListener('submit', savePairingPassword);
 
@@ -339,20 +523,11 @@
   if (dom.settingSyncFiles) dom.settingSyncFiles.addEventListener('change', saveSettings);
   if (dom.settingMaxHistory) dom.settingMaxHistory.addEventListener('change', saveSettings);
 
+  // ---------- Devices Drawer ----------
   const deviceDrawer = $('#deviceDrawer');
-  function measureDeviceNames() {
-    if (!deviceDrawer.open) return;
-    deviceDrawer.querySelectorAll('.device-name').forEach(heading => {
-      const text = heading.firstElementChild;
-      const overflow = Math.max(0, text.scrollWidth - heading.clientWidth);
-      heading.classList.toggle('overflows', overflow > 1);
-      heading.style.setProperty('--name-travel', '-' + overflow + 'px');
-      heading.style.setProperty('--name-duration', Math.max(5, overflow / 24 + 3) + 's');
-    });
-  }
-  new ResizeObserver(measureDeviceNames).observe($('#drawerDeviceList'));
   let drawerSignature = '';
   let drawerCloseTimer;
+
   function closeDeviceDrawer() {
     if (!deviceDrawer.open || deviceDrawer.classList.contains('closing')) return;
     deviceDrawer.classList.add('closing');
@@ -361,13 +536,13 @@
       deviceDrawer.classList.remove('closing');
       dom.connectionBadge.setAttribute('aria-expanded', 'false');
       dom.connectionBadge.focus();
-    }, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 120);
+    }, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 100);
   }
+
   dom.connectionBadge.addEventListener('click', async () => {
     clearTimeout(drawerCloseTimer);
     deviceDrawer.classList.remove('closing');
     deviceDrawer.showModal();
-    requestAnimationFrame(measureDeviceNames);
     dom.connectionBadge.setAttribute('aria-expanded', 'true');
     $('#closeDeviceDrawer').focus();
     $('#deviceDrawerStatus').textContent = 'Loading devices…';
@@ -375,12 +550,41 @@
     catch (_) { $('#deviceDrawerStatus').textContent = 'Could not load devices. Close and reopen to retry.'; }
   });
   $('#closeDeviceDrawer').addEventListener('click', closeDeviceDrawer);
-  deviceDrawer.addEventListener('cancel', event => { event.preventDefault(); closeDeviceDrawer(); });
-  deviceDrawer.addEventListener('click', event => {
+  deviceDrawer.addEventListener('cancel', (event) => { event.preventDefault(); closeDeviceDrawer(); });
+  deviceDrawer.addEventListener('click', (event) => {
     const bounds = deviceDrawer.getBoundingClientRect();
-    if (event.target === deviceDrawer && (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom)) closeDeviceDrawer();
+    if (event.target === deviceDrawer && (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom)) {
+      closeDeviceDrawer();
+    }
   });
+
+  if ($('#drawerPairNewBtn')) {
+    $('#drawerPairNewBtn').addEventListener('click', () => {
+      closeDeviceDrawer();
+      switchTab('pair');
+      loadQRCode();
+    });
+  }
+
+  async function handleDisconnectAll() {
+    try {
+      await window.quickclip.disconnectAll();
+      clearPairingCode();
+      await refreshDevices();
+      await refreshStatus();
+      showToast('All devices removed. Generate a new code to pair again.');
+    } catch (_) {
+      showToast('Could not disconnect devices', 'error');
+    }
+  }
+
+  if ($('#drawerDisconnectAllBtn')) {
+    $('#drawerDisconnectAllBtn').addEventListener('click', handleDisconnectAll);
+  }
+
   function renderDrawerDevices(devices) {
+    const meta = $('#drawerCountMeta');
+    if (meta) meta.textContent = `${devices.length} of 20 paired · 90d idle expiry`;
     const signature = JSON.stringify(devices);
     if (signature === drawerSignature) return;
     drawerSignature = signature;
@@ -394,25 +598,67 @@
       list.append(empty);
     }
     for (const device of devices) {
-      const card = document.createElement('section'); card.className = 'device-card';
-      const identity = document.createElement('div'); identity.className = 'device-identity';
-      const heading = document.createElement('h3'); heading.className = 'device-name'; heading.title = device.name;
-      const name = document.createElement('span'); name.textContent = device.name; heading.append(name);
-      const status = document.createElement('p'); status.className = 'drawer-description';
+      const card = document.createElement('section');
+      card.className = 'device-card';
+
+      const top = document.createElement('div');
+      top.className = 'device-card-top';
+
+      const identity = document.createElement('div');
+      identity.className = 'device-identity';
+      const heading = document.createElement('h3');
+      heading.className = 'device-name';
+      heading.title = device.name;
+      const dot = document.createElement('span');
+      dot.className = `status-dot ${device.connected ? 'connected' : 'disconnected'}`;
+      dot.setAttribute('aria-hidden', 'true');
+      const name = document.createElement('span');
+      name.textContent = device.name;
+      heading.append(dot, name);
+
+      const status = document.createElement('p');
+      status.className = 'drawer-description';
       const permissions = { view: true, write: true, access: true, ...device.permissions };
       status.textContent = (!permissions.access ? 'Access off' : device.connected ? 'Connected' : 'Offline') + ' · ' + pairedLabel(device);
-      identity.append(heading, status); card.append(identity);
-      const controls = document.createElement('div'); controls.className = 'device-controls';
-      const actions = document.createElement('div'); actions.className = 'device-permissions';
+      identity.append(heading, status);
+
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'device-remove';
+      remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', 'Remove ' + device.name);
+      remove.dataset.control = device.id + ':remove';
+      remove.addEventListener('click', async () => {
+        if (!window.confirm('Remove ' + device.name + '? A new pairing code will be required to connect again.')) return;
+        remove.disabled = true;
+        try {
+          await window.quickclip.revokeDevice(device.id);
+          clearPairingCode();
+          await refreshDevices();
+          await refreshStatus();
+          $('#deviceDrawerStatus').textContent = 'Device removed';
+          $('#closeDeviceDrawer').focus();
+        } catch (_) {
+          remove.disabled = false;
+          $('#deviceDrawerStatus').textContent = 'Could not remove device. Try again.';
+        }
+      });
+
+      top.append(identity, remove);
+
+      const actions = document.createElement('div');
+      actions.className = 'device-permissions';
       for (const [key, title, description] of [
         ['access', 'Access', 'Allow this device to connect without pairing again'],
         ['view', 'View', 'Read shared clipboard items and download files'],
         ['write', 'Write', 'Send clipboard items and files to this computer'],
       ]) {
         const control = document.createElement('button');
-        control.type = 'button'; control.className = 'device-permission';
+        control.type = 'button';
+        control.className = 'device-permission';
+        control.dataset.permission = key;
         const enabled = permissions[key];
-        control.innerHTML = permissionIcon(key, enabled);
+        control.textContent = permissionPillContent(title, enabled);
         control.setAttribute('aria-label', title);
         control.setAttribute('aria-pressed', String(enabled));
         control.title = title + ': ' + (enabled ? 'on' : 'off') + '. Click to turn ' + (enabled ? 'off' : 'on') + '. ' + description;
@@ -423,31 +669,22 @@
           $('#deviceDrawerStatus').textContent = 'Saving permissions…';
           try {
             await window.quickclip.setDevicePermissions(device.id, { [key]: !enabled });
-            await refreshDevices(); await refreshStatus();
+            await refreshDevices();
+            await refreshStatus();
             $('#deviceDrawerStatus').textContent = title + ' updated';
           } catch (_) {
             $('#deviceDrawerStatus').textContent = 'Could not save permission. Try again.';
-          } finally { control.disabled = key !== 'access' && !permissions.access; }
+          } finally {
+            control.disabled = key !== 'access' && !permissions.access;
+          }
         });
         actions.append(control);
       }
-      controls.append(actions);
-      const remove = document.createElement('button'); remove.className = 'device-remove'; remove.textContent = 'Remove'; remove.setAttribute('aria-label', 'Remove ' + device.name);
-      remove.dataset.control = device.id + ':remove';
-      remove.addEventListener('click', async () => {
-        if (!window.confirm('Remove ' + device.name + '? A new pairing code will be required to connect again.')) return;
-        remove.disabled = true;
-        try {
-          await window.quickclip.revokeDevice(device.id); clearPairingCode();
-          await refreshDevices(); await refreshStatus();
-          $('#deviceDrawerStatus').textContent = 'Device removed';
-          $('#closeDeviceDrawer').focus();
-        } catch (_) { remove.disabled = false; $('#deviceDrawerStatus').textContent = 'Could not remove device. Try again.'; }
-      });
-      controls.append(remove); card.append(controls); list.append(card);
+
+      card.append(top, actions);
+      list.append(card);
     }
-    requestAnimationFrame(measureDeviceNames);
-    if (focused) [...list.querySelectorAll('[data-control]')].find(node => node.dataset.control === focused)?.focus();
+    if (focused) [...list.querySelectorAll('[data-control]')].find((node) => node.dataset.control === focused)?.focus();
   }
 
   let settingsDevicesSignature = '';
@@ -460,68 +697,104 @@
     settingsDevicesSignature = signature;
     const focused = document.activeElement?.dataset.settingsDeviceControl;
     container.replaceChildren();
-    if (!devices.length) container.textContent = 'No trusted devices';
+    if (!devices.length) {
+      const empty = document.createElement('div');
+      empty.className = 'settings-empty-devices';
+      empty.textContent = 'No trusted devices paired yet.';
+      container.append(empty);
+      return;
+    }
     for (const device of devices) {
-      const row = document.createElement('div'); row.className = 'settings-row settings-device-row';
-      const label = document.createElement('div'); label.className = 'settings-label settings-device-name';
-      const name = document.createElement('span'); name.className = 'settings-title'; name.textContent = device.name; name.title = device.name;
-      const paired = document.createElement('span'); paired.className = 'settings-desc'; paired.textContent = (device.connected ? 'Connected' : 'Offline') + ' · ' + pairedLabel(device); paired.title = 'Paired ' + new Date(device.pairedAt).toLocaleString();
+      const row = document.createElement('div');
+      row.className = 'settings-row settings-device-row';
+      const label = document.createElement('div');
+      label.className = 'settings-label settings-device-name';
+      const name = document.createElement('span');
+      name.className = 'settings-title';
+      name.textContent = device.name;
+      name.title = device.name;
+      const paired = document.createElement('span');
+      paired.className = 'settings-desc';
+      paired.textContent = (device.connected ? 'Connected' : 'Offline') + ' · ' + pairedLabel(device);
+      paired.title = 'Paired ' + new Date(device.pairedAt).toLocaleString();
       label.append(name, paired);
-      const controls = document.createElement('div'); controls.className = 'settings-device-controls';
-      const permissions = { write: true, access: true, view: true, ...device.permissions };
+
+      const controls = document.createElement('div');
+      controls.className = 'settings-device-controls';
+      const permissions = { access: true, view: true, write: true, ...device.permissions };
       for (const [key, title, help] of [
-        ['write', 'Write', 'Send clipboard items and files to this computer'],
         ['access', 'Access', 'Allow this device to connect without pairing again'],
         ['view', 'View', 'Read shared clipboard items and download files'],
+        ['write', 'Write', 'Send clipboard items and files to this computer'],
       ]) {
-        const group = document.createElement('div'); group.className = 'settings-device-toggle';
-        const caption = document.createElement('label'); caption.textContent = title;
-        const toggle = document.createElement('label'); toggle.className = 'apple-switch'; toggle.title = help;
-        const input = document.createElement('input'); input.type = 'checkbox'; input.checked = permissions[key];
-        input.id = 'device-setting-' + device.id + '-' + key; caption.htmlFor = input.id;
+        const group = document.createElement('div');
+        group.className = 'settings-device-toggle';
+        const caption = document.createElement('label');
+        caption.textContent = title;
+        const toggle = document.createElement('label');
+        toggle.className = 'apple-switch';
+        toggle.title = help;
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = permissions[key];
+        input.id = 'device-setting-' + device.id + '-' + key;
+        caption.htmlFor = input.id;
         input.dataset.settingsDeviceControl = device.id + ':' + key;
         input.disabled = key !== 'access' && !permissions.access;
-        const slider = document.createElement('span'); slider.className = 'switch-slider'; slider.setAttribute('aria-hidden', 'true');
+        const slider = document.createElement('span');
+        slider.className = 'switch-slider';
+        slider.setAttribute('aria-hidden', 'true');
         input.addEventListener('change', async () => {
           input.disabled = true;
           try {
             await window.quickclip.setDevicePermissions(device.id, { [key]: input.checked });
-            await refreshDevices(); await refreshStatus();
+            await refreshDevices();
+            await refreshStatus();
           } catch (_) {
             input.checked = permissions[key];
             showToast('Could not save device permission. Try again.', 'error');
-          } finally { input.disabled = key !== 'access' && !permissions.access; }
+          } finally {
+            input.disabled = key !== 'access' && !permissions.access;
+          }
         });
-        toggle.append(input, slider); group.append(caption, toggle); controls.append(group);
+        toggle.append(input, slider);
+        group.append(caption, toggle);
+        controls.append(group);
       }
-      const button = document.createElement('button'); button.className = 'device-remove settings-device-remove'; button.textContent = 'Remove'; button.setAttribute('aria-label', 'Remove ' + device.name);
+
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'device-remove settings-device-remove';
+      button.textContent = 'Remove';
+      button.setAttribute('aria-label', 'Remove ' + device.name);
       button.addEventListener('click', async () => {
-        try { await window.quickclip.revokeDevice(device.id); clearPairingCode(); await refreshDevices(); await refreshStatus(); }
-        catch (_) { showToast('Could not revoke device', 'error'); }
+        try {
+          await window.quickclip.revokeDevice(device.id);
+          clearPairingCode();
+          await refreshDevices();
+          await refreshStatus();
+        } catch (_) {
+          showToast('Could not revoke device', 'error');
+        }
       });
-      controls.append(button); row.append(label, controls); container.append(row);
+      controls.append(button);
+      row.append(label, controls);
+      container.append(row);
     }
-    if (focused) [...container.querySelectorAll('[data-settings-device-control]')].find(node => node.dataset.settingsDeviceControl === focused)?.focus();
+    if (focused) [...container.querySelectorAll('[data-settings-device-control]')].find((node) => node.dataset.settingsDeviceControl === focused)?.focus();
   }
+
   for (const id of ['settingRemoteAccess', 'settingClipboardTtl', 'settingFileTtl', 'settingStorageQuota']) {
     $('#' + id).addEventListener('change', saveSettings);
   }
   $('#newPairingBtn').addEventListener('click', () => { switchTab('pair'); loadQRCode(); });
-  $('#disconnectAllBtn').addEventListener('click', async () => {
-    try {
-      await window.quickclip.disconnectAll();
-      clearPairingCode();
-      await refreshDevices(); await refreshStatus();
-      showToast('All devices removed. Generate a new code to pair again.');
-    } catch (_) { showToast('Could not disconnect devices', 'error'); }
-  });
+  $('#disconnectAllBtn').addEventListener('click', handleDisconnectAll);
 
   // ---------- Relative Time ----------
   function relativeTime(dateStr) {
     const now = Date.now();
     const then = new Date(dateStr).getTime();
     const diffSec = Math.max(0, Math.floor((now - then) / 1000));
-
     if (diffSec < 5)    return 'just now';
     if (diffSec < 60)   return `${diffSec}s ago`;
     const mins = Math.floor(diffSec / 60);
@@ -532,13 +805,12 @@
     return `${days} day${days > 1 ? 's' : ''} ago`;
   }
 
-  // ---------- Clipboard History ----------
+  // ---------- Clipboard History & Search/Filter ----------
   function createTextIcon() {
     return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/>
-      <polyline points="14 2 14 8 20 8"/>
-      <line x1="16" y1="13" x2="8" y2="13"/>
-      <line x1="16" y1="17" x2="8" y2="17"/>
+      <line x1="17" y1="6" x2="3" y2="6"/>
+      <line x1="21" y1="12" x2="3" y2="12"/>
+      <line x1="15" y1="18" x2="3" y2="18"/>
     </svg>`;
   }
 
@@ -548,30 +820,32 @@
 
     const isImage = item.type === 'image';
     const sourceCls = item.source === 'remote' ? 'iphone' : 'local';
-    const sourceLabel = item.source === 'remote' ? 'Phone' : 'Local';
+    const sourceLabel = item.source === 'remote' ? 'Phone' : 'Windows';
 
-    let iconHTML;
-    if (isImage && item.thumbnail) {
-      iconHTML = `<div class="clip-icon image-icon"><img src="${escapeAttr(item.thumbnail)}" alt="thumbnail" /></div>`;
-    } else {
-      iconHTML = `<div class="clip-icon">${createTextIcon()}</div>`;
-    }
+    const iconHTML = isImage && item.thumbnail
+      ? `<div class="clip-icon image-icon"><img src="${escapeAttr(item.thumbnail)}" alt="thumbnail" /></div>`
+      : `<div class="clip-icon">${createTextIcon()}</div>`;
 
     const preview = isImage
-      ? '<em style="color:var(--text-secondary)">Image payload</em>'
-      : escapeHTML(truncate(item.content || '', 120));
+      ? `Clipboard Image${item.size ? ` (${formatBytes(item.size)})` : ''}`
+      : escapeHTML(truncate(item.content || '', 160));
+    const detail = isImage
+      ? (item.size ? formatBytes(item.size) : 'PNG')
+      : `${(item.content || '').length} chars`;
 
     el.innerHTML = `
       ${iconHTML}
       <div class="clip-body">
         <div class="clip-preview">${preview}</div>
         <div class="clip-meta">
-          <span class="clip-time">${relativeTime(item.timestamp)}</span>
           <span class="source-badge ${sourceCls}">${sourceLabel}</span>
+          <span class="clip-time">${relativeTime(item.timestamp)}</span>
+          <span>·</span>
+          <span>${detail}</span>
         </div>
       </div>
       <div class="file-actions">
-        <button class="btn btn-ghost btn-sm clip-copy-btn">Copy</button>
+        <button class="btn chrome-btn btn-sm clip-copy-btn">Copy</button>
       </div>
     `;
 
@@ -593,9 +867,8 @@
     return el;
   }
 
-  // Keep unchanged rows mounted so polling does not replay animations or lose focus.
   function reconcileRows(container, items, render) {
-    const existing = new Map([...container.children].map(row => [row.dataset.id, row]));
+    const existing = new Map([...container.children].map((row) => [row.dataset.id, row]));
     const keep = new Set();
     items.forEach((item, index) => {
       const id = String(item.id);
@@ -613,36 +886,71 @@
       const time = row.querySelector('.clip-time, .file-meta span:last-child');
       if (time) time.textContent = relativeTime(item.date || item.timestamp);
     });
-    [...container.children].forEach(row => { if (!keep.has(row)) row.remove(); });
+    [...container.children].forEach((row) => { if (!keep.has(row)) row.remove(); });
+  }
+
+  function renderFilteredClipboard() {
+    if (!dom.clipboardList) return;
+    const filtered = allClipboardItems.filter((item) => {
+      if (activeClipFilter !== 'all' && item.type !== activeClipFilter) return false;
+      if (!clipSearchQuery) return true;
+      const haystack = item.type === 'image' ? 'image png screenshot photo' : String(item.content || '').toLowerCase();
+      return haystack.includes(clipSearchQuery);
+    });
+
+    reconcileRows(dom.clipboardList, filtered, renderClipboardItem);
+    dom.clearHistoryBtn.disabled = allClipboardItems.length === 0;
+    if (dom.navClipboardCount) dom.navClipboardCount.textContent = String(allClipboardItems.length);
+
+    if (filtered.length === 0) {
+      if (dom.clipboardEmpty) {
+        dom.clipboardEmpty.classList.add('visible');
+        if (allClipboardItems.length > 0) {
+          if (dom.clipboardEmptyTitle) dom.clipboardEmptyTitle.textContent = 'No matching clipboard items';
+          if (dom.clipboardEmptySub) dom.clipboardEmptySub.textContent = 'Try clearing your search or switching the type filter';
+        } else {
+          if (dom.clipboardEmptyTitle) dom.clipboardEmptyTitle.textContent = 'No clipboard items yet';
+          if (dom.clipboardEmptySub) dom.clipboardEmptySub.textContent = 'Copy text or images — they\'ll appear here automatically';
+        }
+      }
+      dom.clipboardList.style.display = 'none';
+      return;
+    }
+
+    if (dom.clipboardEmpty) dom.clipboardEmpty.classList.remove('visible');
+    dom.clipboardList.style.display = 'flex';
   }
 
   async function refreshHistory() {
     try {
-      const history = await window.quickclip.getHistory();
-      if (!dom.clipboardList) return;
-      reconcileRows(dom.clipboardList, history || [], renderClipboardItem);
-      dom.clearHistoryBtn.disabled = !history?.length;
-
-      if (!history || history.length === 0) {
-        if (dom.clipboardEmpty) dom.clipboardEmpty.classList.add('visible');
-        dom.clipboardList.style.display = 'none';
-        return;
-      }
-
-      if (dom.clipboardEmpty) dom.clipboardEmpty.classList.remove('visible');
-      dom.clipboardList.style.display = 'flex';
-
-
+      allClipboardItems = (await window.quickclip.getHistory()) || [];
+      renderFilteredClipboard();
     } catch (err) {
       console.error('Failed to refresh clipboard history:', err);
     }
   }
 
+  if (dom.clipboardSearch) {
+    dom.clipboardSearch.addEventListener('input', () => {
+      clipSearchQuery = dom.clipboardSearch.value.trim().toLowerCase();
+      renderFilteredClipboard();
+    });
+  }
+
+  dom.clipFilterBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeClipFilter = btn.dataset.filter || 'all';
+      dom.clipFilterBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      renderFilteredClipboard();
+    });
+  });
+
   if (dom.clearHistoryBtn) {
     dom.clearHistoryBtn.addEventListener('click', async () => {
       try {
         await window.quickclip.clearHistory();
-        refreshHistory();
+        await refreshHistory();
+        await refreshStorageUsage();
         showToast('Clipboard history cleared');
       } catch (err) {
         console.error('Failed to clear history:', err);
@@ -650,16 +958,9 @@
     });
   }
 
-  // ---------- Files List ----------
+  // ---------- Files List & Drag-and-Drop ----------
   const FILE_SORT_KEY = 'quickclip-file-sort';
-  const FILE_SORT_OPTIONS = new Set([
-    'newest',
-    'oldest',
-    'name-asc',
-    'name-desc',
-    'size-desc',
-    'size-asc',
-  ]);
+  const FILE_SORT_OPTIONS = new Set(['newest', 'oldest', 'name-asc', 'name-desc', 'size-desc', 'size-asc']);
 
   function getFileSort() {
     const savedSort = localStorage.getItem(FILE_SORT_KEY);
@@ -674,53 +975,48 @@
 
   function sortFiles(files, sortBy) {
     const sorted = [...files];
-    const compareName = (a, b) => String(a.name || '').localeCompare(
-      String(b.name || ''),
-      undefined,
-      { numeric: true, sensitivity: 'base' },
-    );
-
+    const compareName = (a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' });
     sorted.sort((a, b) => {
       switch (sortBy) {
-        case 'oldest':
-          return fileTimestamp(a) - fileTimestamp(b);
-        case 'name-asc':
-          return compareName(a, b);
-        case 'name-desc':
-          return compareName(b, a);
-        case 'size-desc':
-          return (Number(b.size) || 0) - (Number(a.size) || 0);
-        case 'size-asc':
-          return (Number(a.size) || 0) - (Number(b.size) || 0);
-        case 'newest':
-        default:
-          return fileTimestamp(b) - fileTimestamp(a);
+        case 'oldest':    return fileTimestamp(a) - fileTimestamp(b);
+        case 'name-asc':  return compareName(a, b);
+        case 'name-desc': return compareName(b, a);
+        case 'size-desc': return (Number(b.size) || 0) - (Number(a.size) || 0);
+        case 'size-asc':  return (Number(a.size) || 0) - (Number(b.size) || 0);
+        default:          return fileTimestamp(b) - fileTimestamp(a);
       }
     });
-
     return sorted;
   }
 
-  function fileIcon() {
-    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/>
-      <polyline points="14 2 14 8 20 8"/>
-    </svg>`;
+  function extensionInfo(name) {
+    const base = String(name || '');
+    const dot = base.lastIndexOf('.');
+    const ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+    const label = (ext || 'FILE').slice(0, 4).toUpperCase();
+    let cls = '';
+    if (ext === 'pdf') cls = 'ext-pdf';
+    else if (['mp4', 'mov', 'webm', 'mkv', 'avi', 'mp3', 'wav', 'm4a', 'flac', 'ogg'].includes(ext)) cls = 'ext-media';
+    else if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'heic'].includes(ext)) cls = 'ext-img';
+    else if (['txt', 'md', 'csv', 'json', 'log', 'docx', 'xlsx', 'pptx'].includes(ext)) cls = 'ext-doc';
+    else if (['zip', 'tar', 'gz', '7z', 'rar'].includes(ext)) cls = 'ext-zip';
+    return { label, cls };
   }
 
   function formatBytes(bytes) {
-    if (bytes === 0) return '0 B';
+    if (!bytes || bytes <= 0) return '0 B';
     const units = ['B', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(1024));
+    const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
     return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
   }
 
   function renderFileItem(file) {
     const el = document.createElement('div');
     el.className = 'file-item';
+    const ext = extensionInfo(file.name);
 
     el.innerHTML = `
-      <div class="file-icon">${fileIcon()}</div>
+      <div class="file-icon ${ext.cls}">${escapeHTML(ext.label)}</div>
       <div class="file-body">
         <div class="file-name" title="${escapeAttr(file.name)}">${escapeHTML(file.name)}</div>
         <div class="file-meta">
@@ -730,7 +1026,7 @@
         </div>
       </div>
       <div class="file-actions">
-        <button class="btn btn-ghost btn-sm file-open-btn" title="Open file" ${file.available === false ? 'disabled' : ''}>${file.available === false ? 'Unavailable' : 'Open'}</button>
+        <button class="btn chrome-btn btn-sm file-open-btn" title="Open file" ${file.available === false ? 'disabled' : ''}>${file.available === false ? 'Unavailable' : 'Open'}</button>
         <button class="btn btn-ghost btn-sm file-folder-btn" title="Show in Explorer">Folder</button>
       </div>
     `;
@@ -739,6 +1035,7 @@
       const result = await window.quickclip.previewFile(file.id);
       return new Blob([result.bytes], { type: result.type });
     });
+
     el.querySelector('.file-open-btn').addEventListener('click', () => {
       window.quickclip.openFile(file.path || file.id).then((result) => {
         if (!result) showToast('File could not be opened or is blocked for safety', 'error');
@@ -751,11 +1048,17 @@
     });
 
     const remove = document.createElement('button');
-    remove.className = 'btn btn-ghost btn-sm'; remove.textContent = 'Delete saved copy';
+    remove.className = 'btn btn-ghost btn-sm btn-danger-text';
+    remove.textContent = 'Delete saved copy';
     remove.addEventListener('click', async () => {
       if (!window.confirm('Delete the QuickClip saved copy? The original source file will not be deleted.')) return;
-      try { await window.quickclip.deleteFile(file.id); await refreshFiles(); }
-      catch (_) { showToast('Could not delete saved copy', 'error'); }
+      try {
+        await window.quickclip.deleteFile(file.id);
+        await refreshFiles();
+        await refreshStorageUsage();
+      } catch (_) {
+        showToast('Could not delete saved copy', 'error');
+      }
     });
     el.querySelector('.file-actions').append(remove);
     return el;
@@ -763,11 +1066,12 @@
 
   async function refreshFiles() {
     try {
-      const files = await window.quickclip.getFiles();
+      const files = (await window.quickclip.getFiles()) || [];
       if (!dom.filesList) return;
-      reconcileRows(dom.filesList, sortFiles(files || [], getFileSort()), renderFileItem);
+      reconcileRows(dom.filesList, sortFiles(files, getFileSort()), renderFileItem);
+      if (dom.navFilesCount) dom.navFilesCount.textContent = String(files.length);
 
-      if (!files || files.length === 0) {
+      if (files.length === 0) {
         if (dom.filesEmpty) dom.filesEmpty.classList.add('visible');
         dom.filesList.style.display = 'none';
         return;
@@ -775,8 +1079,6 @@
 
       if (dom.filesEmpty) dom.filesEmpty.classList.remove('visible');
       dom.filesList.style.display = 'flex';
-
-
     } catch (err) {
       console.error('Failed to refresh files:', err);
     }
@@ -785,11 +1087,69 @@
   if (dom.fileSortSelect) {
     dom.fileSortSelect.value = getFileSort();
     dom.fileSortSelect.addEventListener('change', () => {
-      const selectedSort = FILE_SORT_OPTIONS.has(dom.fileSortSelect.value)
-        ? dom.fileSortSelect.value
-        : 'newest';
+      const selectedSort = FILE_SORT_OPTIONS.has(dom.fileSortSelect.value) ? dom.fileSortSelect.value : 'newest';
       localStorage.setItem(FILE_SORT_KEY, selectedSort);
       refreshFiles();
+    });
+  }
+
+  async function triggerSelectAndSendFiles() {
+    if (!dom.sendFilesBtn || dom.sendFilesBtn.disabled) return;
+    dom.sendFilesBtn.disabled = true;
+    dom.sendFilesBtn.setAttribute('aria-busy', 'true');
+    try {
+      const sent = await window.quickclip.selectAndSendFiles();
+      if (sent && sent.length > 0) {
+        await refreshFiles();
+        await refreshStorageUsage();
+        showToast(`${sent.length} file(s) ready to share`);
+      }
+    } catch (err) {
+      console.error('Failed to share files:', err);
+      showToast(cleanIpcError(err, 'Failed to share file'), 'error');
+    } finally {
+      dom.sendFilesBtn.disabled = false;
+      dom.sendFilesBtn.removeAttribute('aria-busy');
+    }
+  }
+
+  if (dom.sendFilesBtn) {
+    dom.sendFilesBtn.addEventListener('click', triggerSelectAndSendFiles);
+  }
+
+  if (dom.fileDropzone) {
+    dom.fileDropzone.addEventListener('click', triggerSelectAndSendFiles);
+    dom.fileDropzone.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        triggerSelectAndSendFiles();
+      }
+    });
+    ['dragenter', 'dragover'].forEach((evt) => {
+      dom.fileDropzone.addEventListener(evt, (event) => {
+        event.preventDefault();
+        dom.fileDropzone.classList.add('drag-over');
+      });
+    });
+    ['dragleave', 'drop'].forEach((evt) => {
+      dom.fileDropzone.addEventListener(evt, (event) => {
+        event.preventDefault();
+        dom.fileDropzone.classList.remove('drag-over');
+      });
+    });
+    dom.fileDropzone.addEventListener('drop', async (event) => {
+      const files = event.dataTransfer?.files;
+      if (!files || !files.length || typeof window.quickclip.shareDroppedFiles !== 'function') return;
+      try {
+        const sent = await window.quickclip.shareDroppedFiles(files);
+        if (sent && sent.length > 0) {
+          await refreshFiles();
+          await refreshStorageUsage();
+          showToast(`${sent.length} file(s) ready to share`);
+        }
+      } catch (err) {
+        showToast(cleanIpcError(err, 'Failed to share dropped file'), 'error');
+      }
     });
   }
 
@@ -818,54 +1178,29 @@
     });
   }
 
-  // ---------- Share File with Mobile ----------
-  if (dom.sendFilesBtn) {
-    dom.sendFilesBtn.addEventListener('click', async () => {
-      dom.sendFilesBtn.disabled = true;
-      dom.sendFilesBtn.setAttribute('aria-busy', 'true');
-      try {
-        const sent = await window.quickclip.selectAndSendFiles();
-        if (sent && sent.length > 0) {
-          refreshFiles();
-          showToast(`${sent.length} file(s) ready to share`);
-        }
-      } catch (err) {
-        console.error('Failed to share files:', err);
-        showToast(err.message || 'Failed to share file', 'error');
-      } finally {
-        dom.sendFilesBtn.disabled = false;
-        dom.sendFilesBtn.removeAttribute('aria-busy');
-      }
-    });
-  }
-
   // ---------- Real-time Listeners ----------
   function setupEventListeners() {
-    if (window.quickclip.onClipboardChange) {
-      window.quickclip.onClipboardChange(() => {
-        refreshHistory();
-      });
-    }
-
-    if (window.quickclip.onDeviceConnect) {
-      window.quickclip.onDeviceConnect(() => {
-        refreshStatus();
-      });
-    }
-
-    if (window.quickclip.onDeviceDisconnect) {
-      window.quickclip.onDeviceDisconnect(() => {
-        refreshStatus();
-      });
-    }
-
-    if (window.quickclip.onFileReceived) {
-      window.quickclip.onFileReceived((file) => {
-        refreshFiles();
-        const fileName = file && file.name ? file.name : 'New file';
-        showToast(`File available: ${fileName}`);
-      });
-    }
+    window.quickclip.onClipboardChange?.(() => {
+      refreshHistory();
+      refreshStorageUsage();
+    });
+    window.quickclip.onDeviceConnect?.(() => {
+      refreshStatus();
+      refreshDevices();
+    });
+    window.quickclip.onDeviceDisconnect?.(() => {
+      refreshStatus();
+      refreshDevices();
+    });
+    window.quickclip.onFileReceived?.((file) => {
+      refreshFiles();
+      refreshStorageUsage();
+      const fileName = file && file.name ? file.name : 'New file';
+      showToast(`File available: ${fileName}`);
+    });
+    window.quickclip.onSyncPauseChange?.((paused) => {
+      renderPauseState(paused);
+    });
   }
 
   // ---------- Utility Helpers ----------
@@ -895,46 +1230,12 @@
     return str.slice(0, max) + '…';
   }
 
-  // ---------- Ripple Effect ----------
-  function addRipple(event) {
-    const el = event.currentTarget;
-    // Respect reduced motion
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-
-    const rect = el.getBoundingClientRect();
-    const size = Math.max(rect.width, rect.height) * 2;
-    const x = (event.clientX || (event.touches && event.touches[0] ? event.touches[0].clientX : rect.left + rect.width / 2)) - rect.left - size / 2;
-    const y = (event.clientY || (event.touches && event.touches[0] ? event.touches[0].clientY : rect.top + rect.height / 2)) - rect.top - size / 2;
-
-    const ripple = document.createElement('span');
-    ripple.className = 'ripple-effect';
-    ripple.style.width = ripple.style.height = `${size}px`;
-    ripple.style.left = `${x}px`;
-    ripple.style.top = `${y}px`;
-    el.appendChild(ripple);
-
-    ripple.addEventListener('animationend', () => ripple.remove(), { once: true });
-    setTimeout(() => ripple.remove(), 550);
-  }
-
-  function initRipples() {
-    document.querySelectorAll('.btn, .accordion-trigger, .server-url-wrap').forEach((el) => {
-      el.addEventListener('click', addRipple);
-
-    });
-  }
-
   // ---------- Theme Toggle ----------
   function initThemeToggle() {
     const toggle = $('#themeToggle');
     if (!toggle) return;
-
-    // Restore saved theme
     const saved = localStorage.getItem('quickclip-theme');
-    if (saved === 'dark') {
-      document.documentElement.classList.add('dark-mode');
-    }
-
+    if (saved === 'dark') document.documentElement.classList.add('dark-mode');
     toggle.addEventListener('click', () => {
       document.documentElement.classList.toggle('dark-mode');
       const isDark = document.documentElement.classList.contains('dark-mode');
@@ -942,32 +1243,38 @@
     });
   }
 
-  // ---------- Auto-refresh ----------
-  let statusInterval = null;
+  // ---------- Auto-refresh (paused while hidden in tray) ----------
+  function refreshVisibleState() {
+    refreshStatus();
+    refreshFiles();
+    refreshHistory();
+    refreshDevices();
+    refreshStorageUsage();
+  }
 
   function startAutoRefresh() {
-    statusInterval = setInterval(() => {
-      refreshStatus();
-      refreshFiles();
-      refreshHistory();
-      refreshDevices();
+    setInterval(() => {
+      if (document.hidden) return;
+      refreshVisibleState();
     }, 5000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshVisibleState();
+    });
   }
 
   // ---------- Initialise ----------
   async function init() {
     switchTab('pair');
-    dom.setupContent.inert = true;
+    if (dom.setupContent) dom.setupContent.inert = true;
     await Promise.all([
-
       refreshStatus(),
       refreshHistory(),
       refreshFiles(),
       refreshSettings(),
+      refreshNetworkAdapters(),
     ]);
     setupEventListeners();
     startAutoRefresh();
-    initRipples();
     initThemeToggle();
   }
 
