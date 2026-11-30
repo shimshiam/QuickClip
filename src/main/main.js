@@ -8,7 +8,7 @@ const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 app.disableHardwareAcceleration();
 
 // ── Internal modules ────────────────────────────────────────────────────────────
-const { createTray, updateTooltip, showBalloon, onPauseToggle } = require('./tray');
+const { createTray, hasTray, setPaused: setTrayPaused, updateTooltip, showBalloon, onPauseToggle } = require('./tray');
 const {
   startMonitoring,
   stopMonitoring,
@@ -67,10 +67,11 @@ let expiryTimer;
 
 function loadConfig() {
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
     if (fs.existsSync(CONFIG_PATH)) {
       const raw = fs.readFileSync(CONFIG_PATH, 'utf-8');
       const loaded = JSON.parse(raw);
+      loaded.port = Number.isInteger(loaded.port) && loaded.port >= 1 && loaded.port <= 65535 ? loaded.port : DEFAULT_PORT;
       loaded.settings = validateSettings(loaded.settings);
       if (!loaded.networkInterface || typeof loaded.networkInterface.name !== 'string' || typeof loaded.networkInterface.address !== 'string') {
         loaded.networkInterface = null;
@@ -90,7 +91,6 @@ function loadConfig() {
       syncImages: true,
       syncFiles: true,
       maxHistory: 50,
-      autoStart: false,
     },
   };
   saveConfig(defaults);
@@ -99,7 +99,7 @@ function loadConfig() {
 
 function saveConfig(cfg) {
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
     atomicJSON(CONFIG_PATH, cfg);
   } catch (err) {
     console.error('[Main] Failed to save config:', err.message);
@@ -145,7 +145,8 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
     }
@@ -156,9 +157,9 @@ if (!gotLock) {
 
 function createMainWindow() {
   mainWindow = new BrowserWindow({
-    width: 520,
-    height: 740,
-    minWidth: 480,
+    width: 820,
+    height: 680,
+    minWidth: 520,
     minHeight: 600,
     resizable: true,
     frame: true,
@@ -186,13 +187,24 @@ function createMainWindow() {
     console.log('[Window] Content loaded successfully');
   });
 
+  let crashReloads = 0;
+  let lastCrashAt = 0;
   mainWindow.webContents.on('render-process-gone', (_e, details) => {
     console.error('[Window] Renderer process gone:', details.reason);
+    if (app.isQuiting || details.reason === 'clean-exit') return;
+    const now = Date.now();
+    if (now - lastCrashAt > 60000) crashReloads = 0;
+    lastCrashAt = now;
+    if (++crashReloads <= 3 && mainWindow && !mainWindow.isDestroyed()) {
+      setTimeout(() => {
+        if (!app.isQuiting && mainWindow && !mainWindow.isDestroyed()) mainWindow.reload();
+      }, 300).unref?.();
+    }
   });
 
-  // Close to tray instead of quitting
+  // Close to tray only when a live tray icon exists; otherwise let the app quit cleanly.
   mainWindow.on('close', (e) => {
-    if (!app.isQuiting) {
+    if (!app.isQuiting && (typeof hasTray !== 'function' || hasTray())) {
       e.preventDefault();
       mainWindow.hide();
     }
@@ -211,19 +223,78 @@ function createMainWindow() {
 
 // ── IPC Handlers ────────────────────────────────────────────────────────────────
 
+function handleMain(channel, fn) {
+  ipcMain.handle(channel, (event, ...args) => {
+    const expected = mainWindow?.webContents?.mainFrame;
+    if (expected && event?.senderFrame !== expected) {
+      throw new Error('Unauthorized IPC sender');
+    }
+    return fn(event, ...args);
+  });
+}
+
+function applySyncPaused(paused) {
+  const next = Boolean(paused);
+  syncPolicy.pause(next);
+  setTrayPaused?.(next);
+  broadcastSettings();
+  if (next) {
+    stopMonitoring();
+    console.log('[Main] Sync paused by user');
+  } else {
+    startMonitoring();
+    console.log('[Main] Sync resumed by user');
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('sync-pause-change', next);
+  }
+  return next;
+}
+
+function shareLocalFilePaths(filePaths) {
+  syncPolicy.assert('file');
+  if (!fileManager || !Array.isArray(filePaths) || filePaths.length === 0) return [];
+  const sentFiles = [];
+  const errors = [];
+  for (const filePath of filePaths) {
+    if (typeof filePath !== 'string' || !filePath) continue;
+    try {
+      const entry = fileManager.saveDesktopFile(filePath);
+      sentFiles.push(entry);
+      broadcastFileAvailable(entry);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('file-received', entry);
+      }
+    } catch (fileErr) {
+      console.error('[IPC] Failed to save/send file:', filePath, fileErr.message);
+      errors.push(`${path.basename(filePath)}: ${fileErr.message}`);
+    }
+  }
+  if (sentFiles.length > 0) {
+    showBalloon('QuickClip', `Shared ${sentFiles.length} file(s) with mobile devices`);
+  }
+  if (errors.length > 0 && sentFiles.length === 0) {
+    throw new Error(errors[0]);
+  }
+  if (errors.length > 0) {
+    showBalloon('QuickClip', `Skipped ${errors.length} file(s): ${errors[0]}`);
+  }
+  return sentFiles;
+}
+
 function registerIPCHandlers() {
-  ipcMain.handle('get-trusted-devices', () => devices.list().map(device => ({ ...device,
+  handleMain('get-trusted-devices', () => devices.list().map(device => ({ ...device,
     connected: getConnectedDevices().some(client => client.deviceId === device.id) })));
-  ipcMain.handle('set-device-permissions', (_event, id, patch) => devices.updatePermissions(id, patch));
-  ipcMain.handle('revoke-device', (_event, id) => { devices.revoke(id); return true; });
-  ipcMain.handle('disconnect-all', () => { devices.revokeAll(); return true; });
-  ipcMain.handle('delete-file', (_event, id) => {
+  handleMain('set-device-permissions', (_event, id, patch) => devices.updatePermissions(id, patch));
+  handleMain('revoke-device', (_event, id) => { devices.revoke(id); return true; });
+  handleMain('disconnect-all', () => { devices.revokeAll(); return true; });
+  handleMain('delete-file', (_event, id) => {
     const removed = fileManager.deleteFile(id);
     broadcastRaw(JSON.stringify({ type: 'history-changed' }));
     return removed;
   });
-  ipcMain.handle('copy-history-item', (_event, id) => copyHistoryItem(id));
-  ipcMain.handle('get-qr-code', async () => {
+  handleMain('copy-history-item', (_event, id) => copyHistoryItem(id));
+  handleMain('get-qr-code', async () => {
     try {
       const url = `https://${serverInfo.ip}:${serverInfo.port}`;
       if (!syncPolicy.get().remoteAccess) throw new Error('Enable remote access before pairing');
@@ -237,20 +308,46 @@ function registerIPCHandlers() {
     }
   });
 
-  ipcMain.handle('get-status', () => {
-    const devices = getConnectedDevices();
+  handleMain('get-status', () => {
+    const connected = getConnectedDevices();
+    let adapterName = '';
+    try {
+      const match = getNetworkInterfaces?.().find((entry) => entry.address === serverInfo.ip);
+      if (match) adapterName = match.name;
+    } catch (_) { /* ignore */ }
     return {
-      connected: devices.length > 0,
-      connectedDevices: devices.length,
-      deviceCount: devices.length,
+      connected: connected.length > 0,
+      connectedDevices: connected.length,
+      deviceCount: connected.length,
       ip: serverInfo.ip,
       localIP: serverInfo.ip,
       port: serverInfo.port,
+      adapterName,
+      paused: syncPolicy.get().paused,
       serverUrl: `https://${serverInfo.ip}:${serverInfo.port}`,
     };
   });
 
-  ipcMain.handle('get-history', () => {
+  handleMain('get-sync-paused', () => syncPolicy.get().paused);
+  handleMain('set-sync-paused', (_event, paused) => applySyncPaused(paused));
+  handleMain('get-storage-usage', () => {
+    if (fileManager && typeof fileManager.getStorageUsage === 'function') {
+      return fileManager.getStorageUsage();
+    }
+    return { usedBytes: 0, quotaBytes: (config?.settings?.storageQuotaMB || 2048) * 1024 * 1024, freeBytes: 0 };
+  });
+  handleMain('get-network-interfaces', () => ({
+    candidates: typeof getNetworkInterfaces === 'function' ? getNetworkInterfaces() : [],
+    preferred: config?.networkInterface || null,
+    activeIP: serverInfo.ip,
+    port: serverInfo.port,
+  }));
+  handleMain('select-network-interface', (_event, preferred) => {
+    selectNetwork(preferred || null);
+    return true;
+  });
+
+  handleMain('get-history', () => {
     try {
       return getHistory();
     } catch (err) {
@@ -259,7 +356,7 @@ function registerIPCHandlers() {
     }
   });
 
-  ipcMain.handle('clear-history', () => {
+  handleMain('clear-history', () => {
     try {
       clearHistory();
       broadcastRaw(JSON.stringify({ type: 'history-changed' }));
@@ -270,11 +367,11 @@ function registerIPCHandlers() {
     }
   });
 
-  ipcMain.handle('get-settings', () => {
+  handleMain('get-settings', () => {
     return { ...config.settings, hasPairingPassword: !!config.pairingPasswordHash };
   });
 
-  ipcMain.handle('update-settings', (_event, settings) => {
+  handleMain('update-settings', (_event, settings) => {
     try {
       const validated = validateSettings(settings, config.settings);
       const pairingPasswordHash = 'pairingPassword' in settings ? hashPassword(settings.pairingPassword) : config.pairingPasswordHash;
@@ -285,7 +382,7 @@ function registerIPCHandlers() {
         if (!('pairingPassword' in settings)) throw new Error('Device review requires a password change');
         devices.applyReview(settings.deviceReview, () => saveConfig(nextConfig));
       } else {
-        if ('pairingPassword' in settings && config.pairingPasswordHash && getConnectedDevices().length) throw new Error('Review connected devices before changing the password');
+        if ('pairingPassword' in settings && config.pairingPasswordHash && devices.list().length) throw new Error('Review trusted devices before changing the password');
         saveConfig(nextConfig);
       }
       config = nextConfig;
@@ -302,21 +399,28 @@ function registerIPCHandlers() {
     }
   });
 
-  ipcMain.handle('preview-file', async (_event, id) => {
+  handleMain('preview-file', async (_event, id) => {
     const file = typeof id === 'string' && fileManager?.getFile(id);
     const info = file && require('../pwa/file-preview').profile(file);
     if (!info) throw new Error('Preview unavailable');
     const handle = await fs.promises.open(file.path, 'r');
     try {
-      if ((await handle.stat()).size > info.limit) throw new Error('File too large to preview');
-      const bytes = Buffer.alloc(info.limit + 1);
-      const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
-      if (bytesRead > info.limit) throw new Error('File too large to preview');
-      return { bytes: bytes.subarray(0, bytesRead), type: info.type };
+      const { size } = await handle.stat();
+      if (size > info.limit) throw new Error('File too large to preview');
+      const capacity = Math.min(size, info.limit) + 1;
+      const bytes = Buffer.allocUnsafe(capacity);
+      let offset = 0;
+      while (offset < capacity) {
+        const { bytesRead } = await handle.read(bytes, offset, capacity - offset, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+        if (offset > info.limit) throw new Error('File too large to preview');
+      }
+      return { bytes: bytes.subarray(0, offset), type: info.type };
     } finally { await handle.close(); }
   });
 
-  ipcMain.handle('get-files', () => {
+  handleMain('get-files', () => {
     try {
       return fileManager ? fileManager.listFiles() : [];
     } catch (err) {
@@ -325,7 +429,7 @@ function registerIPCHandlers() {
     }
   });
 
-  ipcMain.handle('open-file', async (_event, filePathOrId) => {
+  handleMain('open-file', async (_event, filePathOrId) => {
     try {
       if (fileManager) {
         const allFiles = fileManager.listFiles();
@@ -343,11 +447,11 @@ function registerIPCHandlers() {
     }
   });
 
-  ipcMain.handle('get-server-info', () => {
+  handleMain('get-server-info', () => {
     return { ip: serverInfo.ip, port: serverInfo.port };
   });
 
-  ipcMain.handle('show-in-explorer', (_event, filePathOrId) => {
+  handleMain('show-in-explorer', (_event, filePathOrId) => {
     try {
       if (fileManager) {
         const allFiles = fileManager.listFiles();
@@ -365,7 +469,7 @@ function registerIPCHandlers() {
     }
   });
 
-  ipcMain.handle('download-ca-cert', async () => {
+  handleMain('download-ca-cert', async () => {
     try {
       const caPath = path.join(DATA_DIR, 'certs', 'ca.crt');
       if (!fs.existsSync(caPath)) {
@@ -391,40 +495,20 @@ function registerIPCHandlers() {
     }
   });
 
-  ipcMain.handle('select-and-send-files', async () => {
+  handleMain('select-and-send-files', async () => {
     syncPolicy.assert('file');
-    try {
-      if (!fileManager) return [];
-      const result = await dialog.showOpenDialog(mainWindow, {
-        title: 'Select Files to Share with Mobile Devices',
-        properties: ['openFile', 'multiSelections'],
-      });
-      if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
-        return [];
-      }
-      syncPolicy.assert('file');
-      const sentFiles = [];
-      for (const filePath of result.filePaths) {
-        try {
-          const entry = fileManager.saveDesktopFile(filePath);
-          sentFiles.push(entry);
-          broadcastFileAvailable(entry);
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('file-received', entry);
-          }
-        } catch (fileErr) {
-          console.error('[IPC] Failed to save/send file:', filePath, fileErr.message);
-        }
-      }
-      if (sentFiles.length > 0) {
-        showBalloon('QuickClip', `Shared ${sentFiles.length} file(s) with mobile devices`);
-      }
-      return sentFiles;
-    } catch (err) {
-      console.error('[IPC] select-and-send-files error:', err.message);
+    if (!fileManager) return [];
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Files to Share with Mobile Devices',
+      properties: ['openFile', 'multiSelections'],
+    });
+    if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
       return [];
     }
+    return shareLocalFilePaths(result.filePaths);
   });
+
+  handleMain('share-file-paths', (_event, filePaths) => shareLocalFilePaths(filePaths));
 }
 
 // ── Event forwarding (main → renderer) ──────────────────────────────────────────
@@ -471,15 +555,7 @@ function setupEventForwarding() {
 
   // Pause / Resume sync from tray
   onPauseToggle((paused) => {
-    syncPolicy.pause(paused);
-    broadcastSettings();
-    if (paused) {
-      stopMonitoring();
-      console.log('[Main] Sync paused by user');
-    } else {
-      startMonitoring();
-      console.log('[Main] Sync resumed by user');
-    }
+    applySyncPaused(paused);
   });
 }
 
@@ -512,7 +588,10 @@ app.on('ready', async () => {
     // 3. Create file manager
     fileManager = createFileManager(DATA_DIR, syncPolicy);
 
-    // 4. Start HTTPS + WS server
+    // 4. Wire up event forwarding before accepting connections so early reconnects are never missed
+    setupEventForwarding();
+
+    // 5. Start HTTPS + WS server
     runningServer = createServer(certData, {
       port,
       devices,
@@ -531,10 +610,10 @@ app.on('ready', async () => {
       runningServer.httpsServer.once('error', reject);
     });
 
-    // 5. Start clipboard monitoring
+    // 6. Start clipboard monitoring
     startMonitoring();
 
-    // 6. Create the hidden main window
+    // 7. Create the hidden main window
     createMainWindow();
     if (certData.rotated) {
       // Phones that trusted the old CA must install the new one; device pairings are unaffected.
@@ -550,11 +629,8 @@ app.on('ready', async () => {
       }).then(() => acknowledgeRotation(DATA_DIR)).catch((err) => console.error('[Main] Rotation notice failed:', err.message));
     }
 
-    // 7. Register IPC handlers
+    // 8. Register IPC handlers
     registerIPCHandlers();
-
-    // 8. Wire up event forwarding
-    setupEventForwarding();
     let retainedItems = '';
     expiryTimer = setInterval(() => {
       const current = JSON.stringify([getHistory().map((item) => item.id), fileManager.listSharedFiles().map((item) => item.id)]);
@@ -591,6 +667,7 @@ app.on('before-quit', () => {
     for (const client of runningServer.wss.clients) client.terminate();
     runningServer.wss.close();
     runningServer.httpsServer.close();
+    runningServer.httpsServer.closeAllConnections?.();
   }
   stopMDNS();
 });
@@ -601,7 +678,9 @@ app.on('window-all-closed', () => {
 });
 
 app.on('activate', () => {
-  if (mainWindow) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
+    mainWindow.focus();
   }
 });

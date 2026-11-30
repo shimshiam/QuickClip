@@ -80,6 +80,8 @@ test('application startup, IPC settings persistence, failure rollback and tray p
   assert.equal(third.ipc.get('update-settings')({}, { pairingPassword: '' }), false);
   const kept = third.options.devices.pair(third.options.devices.invite().token, 'Keep phone');
   const removed = third.options.devices.pair(third.options.devices.invite().token, 'Remove tablet');
+  // Changing the password when offline trusted devices exist requires device review.
+  assert.equal(third.ipc.get('update-settings')({}, { pairingPassword: 'Bypass review' }), false);
   const review = third.options.devices.list().map(device => ({ id: device.id, keep: device.id === kept.deviceId,
     originalPermissions: device.permissions, permissions: { ...device.permissions, write: false } }));
   assert.equal(third.ipc.get('update-settings')({}, { pairingPassword: 'Reviewed password', deviceReview: review }), true);
@@ -94,4 +96,9 @@ test('application startup, IPC settings persistence, failure rollback and tray p
   assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'config.json'))).pairingPasswordHash, beforeFailure);
   second.pause(true); assert.equal(second.options.policy.allows('text'), false);
   second.pause(false); assert.equal(second.options.policy.allows('text'), true);
+  assert.equal(second.ipc.get('set-sync-paused')({}, true), true);
+  assert.equal(second.ipc.get('get-sync-paused')({}), true);
+  assert.equal(second.ipc.get('set-sync-paused')({}, false), false);
+  const usage = second.ipc.get('get-storage-usage')({});
+  assert.ok(Number.isFinite(usage.usedBytes) && usage.quotaBytes >= 500 * 1024 * 1024);
 });

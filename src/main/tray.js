@@ -1,17 +1,49 @@
 'use strict';
 
+const crypto = require('crypto');
+const path = require('path');
+const proc = require('process');
 const { Tray, Menu, nativeImage, app } = require('electron');
 
 // ── Module state ────────────────────────────────────────────────────────────────
 let tray = null;
+let trayMainWindow = null;
 let isPaused = false;
 let pauseToggleCallbacks = [];
 let networkControls = null;
-const TRAY_GUID = '11cf9987-ea71-45c1-b4a8-9d209fe2abe9';
+
+function trayGuid(execPath = proc.execPath, platform = proc.platform) {
+  // Windows permanently binds a tray GUID to the exact executable path that first registered it.
+  // Derive a deterministic UUID per executable path so dev, unpacked, and installed builds never collide.
+  const normalized = platform === 'win32'
+    ? path.win32.resolve(execPath).toLowerCase()
+    : path.resolve(execPath);
+  const bytes = crypto.createHash('sha256').update(`quickclip-tray:v2:${normalized}`).digest().subarray(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function hasTray() {
+  return Boolean(tray && !tray.isDestroyed());
+}
+
+function showWindow(mainWindow) {
+  if (!mainWindow || mainWindow.isDestroyed?.()) return;
+  if (mainWindow.isMinimized?.()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
 
 function destroyTray() {
   if (tray && !tray.isDestroyed()) tray.destroy();
   tray = null;
+}
+
+function setPaused(paused) {
+  isPaused = Boolean(paused);
+  if (tray && !tray.isDestroyed()) _rebuildMenu(trayMainWindow);
 }
 
 // ── createTray ──────────────────────────────────────────────────────────────────
@@ -25,6 +57,7 @@ function destroyTray() {
 function createTray(mainWindow, iconPath, network = null) {
   // Recreating the tray must not abandon an existing native icon.
   destroyTray();
+  trayMainWindow = mainWindow;
   app.removeListener('before-quit', destroyTray);
   app.once('before-quit', destroyTray);
   networkControls = network;
@@ -50,7 +83,9 @@ function createTray(mainWindow, iconPath, network = null) {
       icon = nativeImage.createFromBuffer(buf, { width: size, height: size });
     }
 
-    tray = new Tray(icon, TRAY_GUID);
+    // Portable builds extract to a fresh temp path each launch; omit the GUID there so
+    // Windows does not accumulate stale per-launch GUID entries.
+    tray = proc.env.PORTABLE_EXECUTABLE_FILE ? new Tray(icon) : new Tray(icon, trayGuid());
     tray.setToolTip('QuickClip - No devices');
 
     // Build context menu
@@ -60,12 +95,11 @@ function createTray(mainWindow, iconPath, network = null) {
 
     // Click on tray → toggle main window visibility
     tray.on('click', () => {
-      if (!mainWindow) return;
-      if (mainWindow.isVisible()) {
+      if (!mainWindow || mainWindow.isDestroyed?.()) return;
+      if (mainWindow.isVisible() && !mainWindow.isMinimized?.()) {
         mainWindow.hide();
       } else {
-        mainWindow.show();
-        mainWindow.focus();
+        showWindow(mainWindow);
       }
     });
 
@@ -85,12 +119,7 @@ function _rebuildMenu(mainWindow) {
   const contextMenu = Menu.buildFromTemplate([
     {
       label: 'Show QuickClip',
-      click: () => {
-        if (mainWindow) {
-          mainWindow.show();
-          mainWindow.focus();
-        }
-      },
+      click: () => showWindow(mainWindow),
     },
     { type: 'separator' },
     {
@@ -182,6 +211,9 @@ function onPauseToggle(callback) {
 // ── Exports ─────────────────────────────────────────────────────────────────────
 module.exports = {
   createTray,
+  hasTray,
+  setPaused,
+  trayGuid,
   updateTooltip,
   showBalloon,
   onPauseToggle,

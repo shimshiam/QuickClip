@@ -1,6 +1,6 @@
 'use strict';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 /**
  * QuickClip – Secure IPC Bridge (preload)
@@ -55,7 +55,35 @@ contextBridge.exposeInMainWorld('quickclip', {
   /** Open file dialog to select local PC files and share them with mobile devices. */
   selectAndSendFiles: () => ipcRenderer.invoke('select-and-send-files'),
 
+  /** Share files dropped onto the desktop window. */
+  shareDroppedFiles: (files) => {
+    const paths = Array.from(files || [])
+      .map((file) => {
+        try { return webUtils?.getPathForFile ? webUtils.getPathForFile(file) : file?.path || ''; }
+        catch (_) { return ''; }
+      })
+      .filter(Boolean);
+    return ipcRenderer.invoke('share-file-paths', paths);
+  },
+
+  /** Read and toggle sync pause state (synced with system tray). */
+  getSyncPaused: () => ipcRenderer.invoke('get-sync-paused'),
+  setSyncPaused: (paused) => ipcRenderer.invoke('set-sync-paused', Boolean(paused)),
+
+  /** Query shared-storage usage and quota. */
+  getStorageUsage: () => ipcRenderer.invoke('get-storage-usage'),
+
+  /** List local network adapters and override the selected adapter. */
+  getNetworkInterfaces: () => ipcRenderer.invoke('get-network-interfaces'),
+  selectNetworkInterface: (preferred) => ipcRenderer.invoke('select-network-interface', preferred),
+
   // ── Event Subscriptions (callback-based) ────────────────────────────────────
+
+  onSyncPauseChange: (callback) => {
+    const handler = (_event, paused) => callback(Boolean(paused));
+    ipcRenderer.on('sync-pause-change', handler);
+    return () => ipcRenderer.removeListener('sync-pause-change', handler);
+  },
 
   /**
    * Subscribe to clipboard changes pushed from the main process.

@@ -23,5 +23,5 @@ nsis:
   perMachine: false
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  runAfterFinish: false
+  runAfterFinish: true
   deleteAppDataOnUninstall: false
