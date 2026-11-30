@@ -411,3 +411,53 @@ test('pairing again from the same browser replaces its entry over HTTP', async (
   assert.equal((await fetch(s.base + '/api/status', { headers: s.headers })).status, 401, 'old credential is revoked');
   assert.equal((await fetch(s.base + '/api/status', { headers: { Authorization: 'Bearer ' + fresh.token } })).status, 200);
 });
+
+test('malformed WebSocket upgrade URLs, malformed Host headers, and device-limit conflicts are handled safely', async (t) => {
+  const http = require('node:http');
+  const s = await setup(t);
+  const { port } = s.httpsServer.address();
+
+  // X-Powered-By must not be exposed
+  const statusRes = await fetch(s.base + '/api/status', { headers: s.headers });
+  assert.equal(statusRes.headers.get('x-powered-by'), null);
+
+  // Malformed WebSocket request-target must be rejected without crashing the server
+  const wsStatus = await new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: '127.0.0.1', port, path: '//[', method: 'GET',
+      headers: {
+        Host: `127.0.0.1:${port}`,
+        Upgrade: 'websocket',
+        Connection: 'Upgrade',
+        'Sec-WebSocket-Key': Buffer.from('1234567890123456').toString('base64'),
+        'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Protocol': 'quickclip.v1',
+      },
+    }, (res) => { res.resume(); resolve(res.statusCode); });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(wsStatus, 400);
+
+  // Host header containing userinfo must be rejected
+  const badHostStatus = await new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: '127.0.0.1', port, path: '/api/status', method: 'GET',
+      headers: { Host: `evil@127.0.0.1:${port}`, Authorization: s.headers.Authorization },
+    }, (res) => { res.resume(); resolve(res.statusCode); });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(badHostStatus, 403);
+
+  // Server must still be alive and healthy after both probes
+  assert.equal((await fetch(s.base + '/api/status', { headers: s.headers })).status, 200);
+
+  // Hitting the 20-device limit returns 409 Conflict, not 500
+  for (let i = 1; i < 20; i++) s.devices.pair(s.devices.invite().token, `Phone ${i}`);
+  const full = await fetch(s.base + '/api/pair', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ invitation: s.devices.invite().token, name: 'Phone 21' }),
+  });
+  assert.equal(full.status, 409);
+});

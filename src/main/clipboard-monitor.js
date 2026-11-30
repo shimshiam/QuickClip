@@ -36,7 +36,8 @@ function isPrivateClipboard() {
     return OPT_OUT_FORMATS.some((format) => {
       if (!clipboard.has(format)) return false;
       const value = clipboard.readBuffer(format);
-      return value.length >= 4 && value.readUInt32LE(0) === 0;
+      // Fail closed on short/truncated opt-out values rather than treating them as public.
+      return value.length < 4 || value.readUInt32LE(0) === 0;
     });
   } catch (err) {
     // If the markers cannot be read, skip this change rather than risk leaking a secret.
@@ -57,10 +58,33 @@ function readImageState() {
 function configure({ dataDir, syncPolicy }) {
   policy = syncPolicy;
   imageDir = path.join(dataDir, 'clipboard-images');
-  fs.mkdirSync(imageDir, { recursive: true });
+  fs.mkdirSync(imageDir, { recursive: true, mode: 0o700 });
   // History is session-only. Only app-generated orphan images are removed.
   for (const name of fs.readdirSync(imageDir)) {
     if (/^[0-9a-f-]{36}\.png$/.test(name)) fs.unlinkSync(path.join(imageDir, name));
+  }
+}
+
+function assertClipboardImageSpace(bytes) {
+  const rootDir = path.dirname(imageDir);
+  let used = 0;
+  for (const sub of ['received', 'tmp', 'clipboard-images']) {
+    const dir = path.join(rootDir, sub);
+    if (!fs.existsSync(dir)) continue;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      try { used += fs.statSync(path.join(dir, entry.name)).size; }
+      catch (err) { if (err.code !== 'ENOENT') throw err; }
+    }
+  }
+  if (used + bytes > policy.get().storageQuotaMB * 1024 * 1024) {
+    throw new Error('Shared storage quota reached; clear history or delete saved files on Windows');
+  }
+  if (typeof fs.statfsSync === 'function') {
+    const disk = fs.statfsSync(imageDir);
+    if (disk.bavail * disk.bsize < bytes + 256 * 1024 * 1024) {
+      throw new Error('Not enough free disk space; keep at least 256 MB free');
+    }
   }
 }
 
@@ -92,12 +116,14 @@ function record(type, value, source, img) {
   if (type === 'text') item.content = value;
   else {
     if (!imageDir) throw new Error('Clipboard storage is not ready');
+    expireHistory();
+    assertClipboardImageSpace(value.length);
     const size = img.getSize();
     const scale = Math.min(1, 100 / Math.max(size.width, size.height));
     const thumbnail = img.resize({ width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)) });
     item.thumbnail = thumbnail.toDataURL();
     item.size = value.length;
-    fs.writeFileSync(path.join(imageDir, `${item.id}.png`), value);
+    fs.writeFileSync(path.join(imageDir, `${item.id}.png`), value, { mode: 0o600 });
   }
   history.unshift(item);
   trimHistory();

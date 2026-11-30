@@ -6,8 +6,13 @@ const crypto = require('crypto');
 
 function atomicJSON(file, value) {
   const temporary = `${file}.${crypto.randomUUID()}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(value, null, 2), { mode: 0o600 });
-  fs.renameSync(temporary, file);
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(value, null, 2), { mode: 0o600 });
+    fs.renameSync(temporary, file);
+  } catch (err) {
+    try { fs.unlinkSync(temporary); } catch (_) { /* ignore cleanup errors */ }
+    throw err;
+  }
 }
 
 function digest(file) {
@@ -67,11 +72,13 @@ function stageMigration(legacy, target, staging) {
     const stat = fs.lstatSync(from);
     if (stat.isSymbolicLink()) throw new Error('Migration cannot copy symbolic links');
     if (stat.isDirectory()) {
-      fs.mkdirSync(to, { recursive: true });
+      fs.mkdirSync(to, { recursive: true, mode: 0o700 });
       for (const name of fs.readdirSync(from)) copy(path.join(from, name), path.join(to, name));
-    } else {
+    } else if (stat.isFile()) {
       fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
       if (digest(from) !== digest(to)) throw new Error('Migration file verification failed');
+    } else {
+      throw new Error('Migration only supports regular files and directories');
     }
   }
   for (const name of ['config.json', 'certs', 'received']) {

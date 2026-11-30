@@ -43,7 +43,9 @@ function createFileManager(dataDir, policy = createPolicy()) {
     try {
       if (fs.existsSync(indexPath)) {
         const raw = fs.readFileSync(indexPath, 'utf-8');
-        return JSON.parse(raw);
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+        console.error('[FileManager] Invalid index format; expected an array');
       }
     } catch (err) {
       console.error('[FileManager] Failed to load index:', err.message);
@@ -114,6 +116,14 @@ function createFileManager(dataDir, policy = createPolicy()) {
     if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(baseWithoutExt)) {
       name = `_${name}`;
     }
+    // Keep saved path well under Windows MAX_PATH (260) even with UUID prefix and :Zone.Identifier.
+    const MAX_SAVED_NAME = 120;
+    if (name.length > MAX_SAVED_NAME) {
+      const ext = path.extname(name);
+      const safeExt = ext.length <= 20 ? ext : '';
+      const stem = name.slice(0, MAX_SAVED_NAME - safeExt.length).replace(/[. ]+$/, '') || 'file';
+      name = stem + safeExt;
+    }
     return name;
   }
 
@@ -126,17 +136,19 @@ function createFileManager(dataDir, policy = createPolicy()) {
     if (!filePath) return false;
     const resolved = path.resolve(filePath);
     const targetDir = path.resolve(receivedDir);
-    return resolved.startsWith(targetDir + path.sep) || resolved === targetDir;
+    return resolved.startsWith(targetDir + path.sep);
   }
 
   let reservedBytes = 0;
   let usage = null; // { used, free } from the last folder scan
   function scanUsage() {
     let used = 0;
-    for (const directory of [receivedDir, path.join(dataDir, 'tmp')]) {
+    for (const directory of [receivedDir, path.join(dataDir, 'tmp'), path.join(dataDir, 'clipboard-images')]) {
       if (!fs.existsSync(directory)) continue;
       for (const item of fs.readdirSync(directory, { withFileTypes: true })) {
-        if (item.isFile()) used += fs.statSync(path.join(directory, item.name)).size;
+        if (!item.isFile()) continue;
+        try { used += fs.statSync(path.join(directory, item.name)).size; }
+        catch (err) { if (err.code !== 'ENOENT') throw err; }
       }
     }
     const disk = fs.statfsSync(receivedDir);
@@ -158,6 +170,14 @@ function createFileManager(dataDir, policy = createPolicy()) {
     // Released once the chunk is written, so its bytes now count as used.
     return () => { if (!released) { released = true; reservedBytes -= bytes; usage.used += bytes; usage.free -= bytes; } };
   }
+  function getStorageUsage() {
+    usage = scanUsage();
+    return {
+      usedBytes: usage.used + reservedBytes,
+      quotaBytes: policy.get().storageQuotaMB * 1024 * 1024,
+      freeBytes: usage.free,
+    };
+  }
   function isShared(entry) {
     return Number.isFinite(entry.timestamp) && entry.timestamp + policy.get().fileTtlHours * 3600000 > Date.now();
   }
@@ -177,9 +197,10 @@ function createFileManager(dataDir, policy = createPolicy()) {
    */
   function saveFile(buffer, originalName) {
     assertSafeFile(originalName);
+    const safeName = sanitizeFileName(originalName);
+    assertSafeFile(safeName);
     assertCapacity(buffer.length);
     const id = crypto.randomUUID();
-    const safeName = sanitizeFileName(originalName);
     const fileName = `${id}_${safeName}`;
     const fullPath = path.join(receivedDir, fileName);
 
@@ -216,9 +237,10 @@ function createFileManager(dataDir, policy = createPolicy()) {
    */
   function saveFileFromPath(tmpPath, originalName, size = 0) {
     assertSafeFile(originalName);
+    const safeName = sanitizeFileName(originalName);
+    assertSafeFile(safeName);
     assertCapacity();
     const id = crypto.randomUUID();
-    const safeName = sanitizeFileName(originalName);
     const fileName = `${id}_${safeName}`;
     const fullPath = path.join(receivedDir, fileName);
 
@@ -272,9 +294,10 @@ function createFileManager(dataDir, policy = createPolicy()) {
     }
     const originalName = path.basename(sourcePath);
     assertSafeFile(originalName);
+    const safeName = sanitizeFileName(originalName);
+    assertSafeFile(safeName);
     assertCapacity(fs.statSync(sourcePath).size);
     const id = crypto.randomUUID();
-    const safeName = sanitizeFileName(originalName);
     const fileName = `${id}_${safeName}`;
     const fullPath = path.join(receivedDir, fileName);
 
@@ -368,11 +391,13 @@ function createFileManager(dataDir, policy = createPolicy()) {
       return;
     }
     try {
+      const diskName = path.basename(entry.path);
       assertSafeFile(entry.name);
+      assertSafeFile(diskName);
       // Writing a stream to a missing path would recreate it as an empty file.
       if (!fs.existsSync(entry.path)) throw new Error('File is no longer available');
       const marked = entry.origin === 'desktop' || markOfTheWeb(entry.path);
-      if (!marked || !canOpenDirectly(entry.name)) {
+      if (!marked || !canOpenDirectly(entry.name) || !canOpenDirectly(diskName)) {
         shell.showItemInFolder(entry.path);
         return 'revealed';
       }
@@ -406,6 +431,7 @@ function createFileManager(dataDir, policy = createPolicy()) {
   return {
     assertCapacity,
     reserveCapacity,
+    getStorageUsage,
     sharedFile,
     listSharedFiles: () => listFiles().filter(isShared),
     saveFile,

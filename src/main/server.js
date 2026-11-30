@@ -39,16 +39,44 @@ function createServer(certData, options) {
     hostnames = ['localhost', '127.0.0.1'], host = '0.0.0.0' } = options;
   activePolicy = policy;
   const app = express();
+  app.disable('x-powered-by');
   const receipts = createReceiptCache();
   const tickets = new Map();
   const devices = options.devices || createDeviceStore(dataDir);
   const activeRequests = new Map();
+  const rateHits = new Map();
   let uploads = 0;
   const allowedHosts = new Set(hostnames);
+  const MAX_SOCKETS_PER_DEVICE = 8;
+  const MAX_TICKETS_PER_DEVICE = 100;
+
+  function clientIp(req) { return req.socket?.remoteAddress || 'unknown'; }
+  function withinRateLimit(key, limit, windowMs = 60000) {
+    const now = Date.now();
+    let entry = rateHits.get(key);
+    if (!entry || entry.reset <= now) {
+      if (rateHits.size > 1000) {
+        for (const [k, v] of rateHits) if (v.reset <= now) rateHits.delete(k);
+      }
+      entry = { count: 0, reset: now + windowMs };
+      rateHits.set(key, entry);
+    }
+    entry.count++;
+    return entry.count <= limit;
+  }
+  function rejectSocket(ws, code, reason) {
+    ws.close(code, reason);
+    ws.on('message', () => ws.terminate());
+    const timer = setTimeout(() => { if (ws.readyState !== WebSocket.CLOSED) ws.terminate(); }, 1000);
+    timer.unref();
+  }
 
   function trustedRequest(req) {
     try {
-      const host = new URL(`https://${req.headers.host}`);
+      const rawHost = String(req.headers.host || '');
+      if (!rawHost || /[\s/\\@]/.test(rawHost)) return false;
+      const host = new URL(`https://${rawHost}`);
+      if (host.host !== rawHost.toLowerCase() || host.pathname !== '/' || host.search || host.hash || host.username || host.password) return false;
       if (!allowedHosts.has(host.hostname) || Number(host.port || 443) !== req.socket.localPort) return false;
       return !req.headers.origin || req.headers.origin === host.origin;
     } catch (_) { return false; }
@@ -105,8 +133,7 @@ function createServer(certData, options) {
       }
       clients.delete(client);
       notify(disconnectCallbacks, deviceInfo(client));
-      client.ws.close(permissionsChanged ? (allowedDevice(client.deviceId) ? 4004 : 4003) : (policy.get().remoteAccess ? 4001 : 4003), 'Access changed');
-      const timer = setTimeout(() => client.ws.terminate(), 1000); timer.unref();
+      rejectSocket(client.ws, permissionsChanged ? 4003 : (policy.get().remoteAccess ? 4001 : 4003), 'Access changed');
     }
     for (const [req, entry] of activeRequests) if (!allowedDevice(entry.deviceId) || !devices.allows(entry.deviceId, entry.capability)) {
       req.destroy(); entry.res.destroy(); activeRequests.delete(req);
@@ -136,15 +163,22 @@ function createServer(certData, options) {
   }
 
   app.use('/', express.static(path.join(__dirname, '..', 'pwa'), { etag: true, maxAge: 0 }));
-  app.get('/ca.crt', (_req, res) => res.download(certData.caPath, 'ca.crt'));
+  app.get('/ca.crt', (req, res) => {
+    if (!withinRateLimit(`ca:${clientIp(req)}`, 60)) return res.status(429).json({ error: 'Too many certificate downloads; try again shortly' });
+    res.download(certData.caPath, 'ca.crt');
+  });
   app.post('/api/pair', express.json({ limit: '4kb' }), (req, res, next) => {
+    if (!withinRateLimit(`pair:${clientIp(req)}`, 60)) return res.status(429).json({ error: 'Too many pairing attempts; try again shortly' });
     if (!policy.get().remoteAccess) return res.status(403).json({ error: 'Remote access is blocked on Windows' });
     try {
       const result = devices.pair(req.body?.invitation, req.body?.name, req.body?.passcode, req.body?.replaces);
       if (!result) return res.status(401).json({ error: 'Pairing code expired or already used. Generate a new code on Windows.' });
       if (result.passcodeRequired) return res.status(403).json(result);
       res.json(result);
-    } catch (err) { next(err); }
+    } catch (err) {
+      if (/Remove a trusted device/.test(err.message)) return res.status(409).json({ error: err.message });
+      next(err);
+    }
   });
   app.get('/api/status', authenticate, (req, res) => res.json({ connected: clients.size > 0, deviceCount: clients.size, settings: deviceSettings(req.deviceId) }));
   app.get('/api/history', authenticate, requirePermission('view'), (_req, res) => res.json(getHistoryFn()));
@@ -162,8 +196,14 @@ function createServer(certData, options) {
     if (typeof id !== 'string' || !['file', 'image'].includes(kind)) return res.status(400).json({ error: 'Invalid download request' });
     const exists = kind === 'file' ? fileManager.sharedFile(id) : getImagePathFn(id);
     if (!exists) return res.status(404).json({ error: 'This item has expired' });
-    for (const [key, item] of tickets) if (item.expires <= Date.now()) tickets.delete(key);
-    if (tickets.size >= 1000) return res.status(429).json({ error: 'Too many downloads; try again shortly' });
+    let deviceTickets = 0;
+    for (const [key, item] of tickets) {
+      if (item.expires <= Date.now()) tickets.delete(key);
+      else if (item.deviceId === req.deviceId) deviceTickets++;
+    }
+    if (tickets.size >= 1000 || deviceTickets >= MAX_TICKETS_PER_DEVICE) {
+      return res.status(429).json({ error: 'Too many downloads; try again shortly' });
+    }
     const ticket = crypto.randomBytes(32).toString('hex');
     tickets.set(ticket, { id, kind, deviceId: req.deviceId, expires: Date.now() + 60000 });
     res.json({ url: `/api/download/${ticket}` });
@@ -202,7 +242,10 @@ function createServer(certData, options) {
     limits: { fileSize: 500 * 1024 * 1024, files: 1, fields: 0, parts: 2 } });
   app.post('/api/upload', authenticate, requirePermission('write'), allowFiles, uploadSlot, upload.single('file'), (req, res, next) => {
     try {
-      if (!allowedDevice(req.deviceId) || !devices.allows(req.deviceId, 'write')) throw new Error('Device access was removed');
+      if (!allowedDevice(req.deviceId) || !devices.allows(req.deviceId, 'write')) {
+        if (req.file) { try { fs.unlinkSync(req.file.path); } catch (_) { /* already removed */ } }
+        return res.status(403).json({ error: 'Device access was removed' });
+      }
       policy.assert('file'); // Settings can change while an upload is in progress.
       if (!req.file) return res.status(400).json({ error: 'No file provided' });
       const result = fileManager.saveFileFromPath(req.file.path, req.file.originalname, req.file.size);
@@ -228,21 +271,38 @@ function createServer(certData, options) {
   });
 
   const httpsServer = https.createServer({ cert: certData.cert, key: certData.key, ca: certData.ca }, app);
+  httpsServer.maxConnections = 64;
   // Node ends every request after 5 minutes, which cut off slow 500 MB uploads. Drop a
   // connection only after 60 s without traffic instead; ws turns this off for sockets.
   httpsServer.requestTimeout = 0;
   httpsServer.setTimeout(60000);
   const wss = new WebSocket.Server({ server: httpsServer, maxPayload: DEFAULTS.maxImageBytes,
     handleProtocols: (protocols) => (protocols.has(SOCKET_PROTOCOL) ? SOCKET_PROTOCOL : false),
-    verifyClient: ({ req }, done) => done(trustedRequest(req), 403, 'Origin or host is not allowed') });
+    verifyClient: ({ req }, done) => {
+      if (!trustedRequest(req)) return done(false, 403, 'Origin or host is not allowed');
+      try { new URL(req.url, `https://${req.headers.host}`); } catch (_) { return done(false, 400, 'Invalid request URL'); }
+      if (!withinRateLimit(`ws:${clientIp(req)}`, 120)) return done(false, 429, 'Too many connection attempts');
+      done(true);
+    } });
   wss.on('connection', (ws, req) => {
     ws.on('error', (err) => console.error('[WebSocket]', err.message));
     // Credentials in the URL are no longer accepted. A distinct code makes an old,
     // still-open phone page keep its credential and retry; reloading the page loads the new script.
-    if (new URL(req.url, `https://${req.headers.host}`).searchParams.has('token')) { ws.close(4005, 'Reload QuickClip'); return; }
+    let parsedUrl;
+    try { parsedUrl = new URL(req.url, `https://${req.headers.host}`); }
+    catch (_) { rejectSocket(ws, 4000, 'Invalid request'); return; }
+    if (parsedUrl.searchParams.has('token')) { rejectSocket(ws, 4005, 'Reload QuickClip'); return; }
     const deviceId = devices.authenticate(socketToken(req));
-    if (!deviceId) { ws.close(4001, 'Unauthorized'); return; }
-    if (!allowedDevice(deviceId)) { ws.close(4003, 'Remote access blocked'); return; }
+    if (!deviceId) { rejectSocket(ws, 4001, 'Unauthorized'); return; }
+    if (!allowedDevice(deviceId)) { rejectSocket(ws, 4003, 'Remote access blocked'); return; }
+    // Keep per-device concurrent sockets bounded by retiring the oldest socket if exceeded.
+    const sameDevice = [...clients].filter((c) => c.owner === httpsServer && c.deviceId === deviceId);
+    while (sameDevice.length >= MAX_SOCKETS_PER_DEVICE) {
+      const oldest = sameDevice.shift();
+      clients.delete(oldest);
+      notify(disconnectCallbacks, deviceInfo(oldest));
+      rejectSocket(oldest.ws, 4000, 'Too many connections');
+    }
     const client = { ws, settings: () => deviceSettings(deviceId), canView: () => allowedDevice(deviceId) && devices.allows(deviceId, 'view'), deviceId, owner: httpsServer, id: crypto.randomUUID(), address: req.socket.remoteAddress, connectedAt: Date.now() };
     clients.add(client);
     notify(connectCallbacks, deviceInfo(client));

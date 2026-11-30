@@ -5,6 +5,15 @@ const path = require('path');
 const { atomicJSON } = require('./storage');
 const { verifyPassword } = require('./pairing-password');
 const digest = (token) => crypto.createHash('sha256').update(token).digest('hex');
+function sameDigest(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+}
+function validPermissions(value) {
+  if (value === undefined) return true;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return Object.entries(value).every(([key, flag]) => ['view', 'write', 'access'].includes(key) && typeof flag === 'boolean');
+}
 // A credential unused for this long stops working, so a lost or forgotten phone
 // cannot reconnect months later. Activity is persisted at most every 6 hours.
 const INACTIVE_EXPIRY_MS = 90 * 24 * 60 * 60 * 1000;
@@ -16,7 +25,8 @@ function createDeviceStore(dataDir, now = Date.now) {
   if (!Array.isArray(devices) || devices.length > 20 || devices.some((device) => !device
     || typeof device.id !== 'string' || typeof device.name !== 'string'
     || !/^[a-f0-9]{64}$/.test(device.tokenHash) || !Number.isFinite(device.pairedAt)
-    || (device.lastSeenAt !== undefined && !Number.isFinite(device.lastSeenAt)))) {
+    || (device.lastSeenAt !== undefined && !Number.isFinite(device.lastSeenAt))
+    || !validPermissions(device.permissions))) {
     throw new Error('Invalid trusted-device store');
   }
   let invitation = null;
@@ -54,7 +64,7 @@ function createDeviceStore(dataDir, now = Date.now) {
     },
     pair(token, name, passcode, replaces) {
       if (typeof token !== 'string' || !invitation || invitation.expires <= now()
-        || digest(token) !== digest(invitation.token)) return null;
+        || !sameDigest(digest(token), digest(invitation.token))) return null;
       if (invitation.passwordHash) {
         if (passcode === undefined) return { passcodeRequired: true };
         if (!verifyPassword(passcode, invitation.passwordHash)) {
@@ -68,7 +78,7 @@ function createDeviceStore(dataDir, now = Date.now) {
       // adding a duplicate. Proving the old credential is required, and the new entry
       // keeps the old entry's permissions so re-pairing never widens access.
       const previous = typeof replaces === 'string' && replaces && replaces.length <= 256
-        ? devices.find((device) => device.tokenHash === digest(replaces)) : null;
+        ? devices.find((device) => sameDigest(device.tokenHash, digest(replaces))) : null;
       const remaining = previous ? devices.filter((device) => device.id !== previous.id) : devices;
       if (remaining.length >= 20) throw new Error('Remove a trusted device before pairing another');
       const credential = crypto.randomBytes(32).toString('hex');
@@ -83,7 +93,7 @@ function createDeviceStore(dataDir, now = Date.now) {
     authenticate(token) {
       if (typeof token !== 'string' || !token || token.length > 256) return null;
       const hash = digest(token);
-      const device = devices.find((entry) => entry.tokenHash === hash);
+      const device = devices.find((entry) => sameDigest(entry.tokenHash, hash));
       if (!device) return null;
       const idle = idleFor(device);
       if (idle > INACTIVE_EXPIRY_MS) {

@@ -290,3 +290,24 @@ test('a secret replaced while the clipboard is being read is never sent', (t) =>
   poll();
   assert.deepEqual(events, ['later']);
 });
+
+test('short opt-out clipboard buffers fail closed and atomicJSON cleans up temporary files on rename error', (t) => {
+  const dataDir = temporary(t), policy = createPolicy(), electron = fakeElectron();
+  let poll;
+  const monitor = load('src/main/clipboard-monitor.js', { electron }, {
+    setInterval: (callback) => { poll = callback; return 1; }, clearInterval() {},
+  });
+  monitor.configure({ dataDir, syncPolicy: policy }); monitor.startMonitoring();
+  const events = []; monitor.onClipboardChange((item) => events.push(item));
+  electron.clipboard.writeText('short-secret');
+  electron.state.formats = { CanIncludeInClipboardHistory: Buffer.from([0]) };
+  poll();
+  assert.equal(events.length, 0);
+
+  const root = temporary(t), target = path.join(root, 'config.json');
+  const storage = load('src/main/storage.js', {
+    fs: { ...fs, renameSync: () => { throw new Error('Defender lock'); } },
+  });
+  assert.throws(() => storage.atomicJSON(target, { ok: true }), /Defender lock/);
+  assert.deepEqual(fs.readdirSync(root), [], 'temporary file must be removed when rename fails');
+});

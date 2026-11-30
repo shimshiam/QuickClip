@@ -87,3 +87,31 @@ test('the mDNS announcement contains only the selected address', () => {
   assert.ok(service.records().some((record) => record.type === 'SRV'), 'service records remain');
   network.stopMDNS();
 });
+
+test('mDNS passes an error callback, handles socket errors, and stops service before destroying', () => {
+  let errorCb, socketErrHandler, stopCb, destroyed = false;
+  class Bonjour {
+    constructor(_options, onError) {
+      errorCb = onError;
+      this.server = { mdns: { on: (event, fn) => { if (event === 'error') socketErrHandler = fn; } } };
+    }
+    publish() {
+      return {
+        records: () => [],
+        RecordA: () => ({ type: 'A', data: '192.168.1.10' }),
+        stop: (cb) => { stopCb = cb; },
+      };
+    }
+    destroy() { destroyed = true; }
+  }
+  const network = load('src/main/network.js', { 'bonjour-service': { Bonjour } });
+  network.startMDNS(8443, '192.168.1.10');
+  assert.equal(typeof errorCb, 'function');
+  assert.equal(typeof socketErrHandler, 'function');
+  assert.doesNotThrow(() => errorCb(new Error('network down')));
+  assert.doesNotThrow(() => socketErrHandler(new Error('EHOSTUNREACH')));
+  network.stopMDNS();
+  assert.equal(destroyed, false, 'waits for stop goodbye packet before destroying');
+  stopCb();
+  assert.equal(destroyed, true);
+});

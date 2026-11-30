@@ -104,7 +104,12 @@ function startMDNS(port, address) {
   }
   try {
     const { Bonjour } = require('bonjour-service');
-    bonjourInstance = new Bonjour({ interface: address });
+    bonjourInstance = new Bonjour({ interface: address }, (err) => {
+      console.error('[Network] mDNS error:', err?.message || err);
+    });
+    bonjourInstance.server?.mdns?.on?.('error', (err) => {
+      console.error('[Network] mDNS socket error:', err?.message || err);
+    });
     publishedService = bonjourInstance.publish({
       name: 'QuickClip',
       type: 'https',
@@ -129,15 +134,26 @@ function startMDNS(port, address) {
  */
 function stopMDNS() {
   try {
-    if (publishedService) {
-      publishedService.stop(() => {
+    const service = publishedService;
+    const instance = bonjourInstance;
+    publishedService = null;
+    bonjourInstance = null;
+    let destroyed = false;
+    const finish = () => {
+      if (destroyed || !instance) return;
+      destroyed = true;
+      try { instance.destroy(); } catch (err) { console.error('[Network] Failed to destroy mDNS:', err.message); }
+    };
+    if (service) {
+      const timer = setTimeout(finish, 300);
+      timer.unref?.();
+      service.stop(() => {
+        clearTimeout(timer);
         console.log('[Network] mDNS service unpublished');
+        finish();
       });
-      publishedService = null;
-    }
-    if (bonjourInstance) {
-      bonjourInstance.destroy();
-      bonjourInstance = null;
+    } else {
+      finish();
     }
   } catch (err) {
     console.error('[Network] Failed to stop mDNS:', err.message);

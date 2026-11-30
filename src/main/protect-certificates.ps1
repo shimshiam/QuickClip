@@ -18,9 +18,11 @@ foreach ($item in $items) {
         $acl = [System.Security.AccessControl.FileSecurity]::new()
         $inheritance = [System.Security.AccessControl.InheritanceFlags]::None
     }
+    $allowedSids = @($userSid)
+    if ($userSid.Value -ne $systemSid.Value) { $allowedSids += $systemSid }
     $acl.SetOwner($userSid)
     $acl.SetAccessRuleProtection($true, $false)
-    foreach ($sid in @($userSid, $systemSid)) {
+    foreach ($sid in $allowedSids) {
         $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
             $sid, [System.Security.AccessControl.FileSystemRights]::FullControl,
             $inheritance, [System.Security.AccessControl.PropagationFlags]::None,
@@ -31,12 +33,13 @@ foreach ($item in $items) {
     $item.SetAccessControl($acl)
     $verified = $item.GetAccessControl([System.Security.AccessControl.AccessControlSections]'Access, Owner')
     $rules = @($verified.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
-    if (-not $verified.AreAccessRulesProtected -or $rules.Count -ne 2 -or
+    if (-not $verified.AreAccessRulesProtected -or $rules.Count -ne $allowedSids.Count -or
         $verified.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $userSid.Value) {
         throw 'Certificate permissions could not be verified.'
     }
+    $allowedValues = @($allowedSids | ForEach-Object { $_.Value })
     foreach ($rule in $rules) {
-        if ($rule.IdentityReference.Value -notin @($userSid.Value, $systemSid.Value) -or
+        if ($rule.IdentityReference.Value -notin $allowedValues -or
             $rule.AccessControlType -ne 'Allow' -or $rule.FileSystemRights -ne 'FullControl') {
             throw 'Unexpected access to certificate storage.'
         }

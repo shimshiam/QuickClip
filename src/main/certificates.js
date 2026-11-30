@@ -2,9 +2,36 @@
 
 const fs = require('fs');
 const path = require('path');
-const { X509Certificate, createPrivateKey } = require('crypto');
+const crypto = require('crypto');
+const proc = require('process');
+const { X509Certificate, createPrivateKey } = crypto;
 const { protectCertificateDirectory } = require('./certificate-permissions');
 const RENEW_BEFORE_MS = 30 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function writeAtomic(filePath, content, options = {}) {
+  const tmp = `${filePath}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, content, { encoding: 'utf-8', ...options });
+    if (options.mode && proc.platform !== 'win32') {
+      try { fs.chmodSync(tmp, options.mode); } catch (_) { /* best effort */ }
+    }
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch (_) { /* ignore cleanup error */ }
+    throw err;
+  }
+}
+
+function serverDomains(localIP) {
+  return [...new Set([localIP, '127.0.0.1', 'localhost'])];
+}
+
+function serverValidityDays(caCertPem, maxDays = 365) {
+  const caExpires = Date.parse(new X509Certificate(caCertPem).validTo);
+  const remaining = Math.floor((caExpires - Date.now()) / DAY_MS);
+  return Math.max(1, Math.min(maxDays, Number.isFinite(remaining) ? remaining : maxDays));
+}
 
 function needsRenewal(cert, key, ca, localIP) {
   try {
@@ -82,16 +109,16 @@ async function generateCertificates(dataDir, localIP) {
       // 2. Create server cert signed by the CA
       const serverCert = await createCert({
         ca: { key: ca.key, cert: ca.cert },
-        domains: [localIP, '127.0.0.1', 'localhost'],
-        validity: 365,
+        domains: serverDomains(localIP),
+        validity: serverValidityDays(ca.cert),
       });
 
-      // 3. Persist everything
-      fs.writeFileSync(caPath, ca.cert, 'utf-8');
-      fs.writeFileSync(caKeyPath, ca.key, { encoding: 'utf-8', mode: 0o600 });
-      fs.writeFileSync(certPath, serverCert.cert, 'utf-8');
-      fs.writeFileSync(keyPath, serverCert.key, { encoding: 'utf-8', mode: 0o600 });
-      fs.writeFileSync(ipPath, localIP, 'utf-8');
+      // 3. Persist everything atomically
+      writeAtomic(caKeyPath, ca.key, { mode: 0o600 });
+      writeAtomic(caPath, ca.cert);
+      writeAtomic(keyPath, serverCert.key, { mode: 0o600 });
+      writeAtomic(certPath, serverCert.cert);
+      writeAtomic(ipPath, localIP);
 
       console.log('[Certs] CA and server certificate generated for', localIP);
 
@@ -122,16 +149,16 @@ async function generateCertificates(dataDir, localIP) {
 
       const serverCert = await createCert({
         ca: { key: caKey, cert: caCert },
-        domains: [localIP, '127.0.0.1', 'localhost'],
-        validity: 365,
+        domains: serverDomains(localIP),
+        validity: serverValidityDays(caCert),
       });
 
       cert = serverCert.cert;
       key  = serverCert.key;
 
-      fs.writeFileSync(certPath, cert, 'utf-8');
-      fs.writeFileSync(keyPath, key, { encoding: 'utf-8', mode: 0o600 });
-      fs.writeFileSync(ipPath, localIP, 'utf-8');
+      writeAtomic(keyPath, key, { mode: 0o600 });
+      writeAtomic(certPath, cert);
+      writeAtomic(ipPath, localIP);
 
       console.log('[Certs] Server certificate regenerated for', localIP);
     } else {

@@ -337,3 +337,57 @@ test('replacing an entry frees its slot when the device limit is reached', (t) =
   assert.ok(replaced.token);
   assert.equal(devices.list().length, 20);
 });
+
+test('file safety blocks path-separator bypasses, extended risky types, tampered open paths, and corrupt indexes', async (t) => {
+  for (const name of ['evil.exe /', 'evil.exe./', 'evil.ps1 .\\', 'query.iqy', 'note.one', 'pkg.cab', 'mod.mjs']) {
+    assert.throws(() => assertSafeFile(name), /blocked|invalid/, name);
+  }
+  const root = temporary(t), received = path.join(root, 'received'); fs.mkdirSync(received);
+  // Corrupt non-array index.json must not crash startup
+  fs.writeFileSync(path.join(received, 'index.json'), JSON.stringify({ bad: true }));
+  const badMgr = load('src/main/file-manager.js', { electron: fakeElectron() }).createFileManager(root);
+  assert.equal(badMgr.listFiles().length, 0);
+
+  // Tampered index pointing to a dangerous disk extension or receivedDir itself must be blocked
+  const disguised = path.join(received, 'id_payload.exe');
+  fs.writeFileSync(disguised, 'nope');
+  fs.writeFileSync(path.join(received, 'index.json'), JSON.stringify([
+    { id: 'spoof', name: 'harmless.pdf', path: disguised, origin: 'desktop', timestamp: Date.now() },
+    { id: 'dir', name: 'folder.pdf', path: received, origin: 'desktop', timestamp: Date.now() },
+  ]));
+  let opened = false;
+  const mgr = load('src/main/file-manager.js', {
+    electron: { shell: { openPath: async () => { opened = true; return ''; }, showItemInFolder() {} } },
+  }).createFileManager(root);
+  await assert.rejects(mgr.openFile('spoof'), /blocked/);
+  assert.equal(await mgr.openFile('dir'), undefined);
+  assert.equal(opened, false);
+
+  // Overlong filenames are truncated safely while keeping extension
+  const longName = 'a'.repeat(180) + '.txt';
+  const saved = mgr.saveFile(Buffer.from('ok'), longName);
+  assert.ok(saved.name.length <= 120 && saved.name.endsWith('.txt'));
+
+  // Concurrent ENOENT during scanUsage must not fail capacity checks
+  let firstStat = true;
+  const raceMgr = load('src/main/file-manager.js', {
+    electron: fakeElectron(),
+    fs: {
+      ...fs,
+      statSync: (p) => {
+        if (firstStat && String(p).includes('ghost')) { firstStat = false; const e = new Error('gone'); e.code = 'ENOENT'; throw e; }
+        return fs.statSync(p);
+      },
+      statfsSync: () => ({ bavail: 1024 ** 3, bsize: 1 }),
+    },
+  }).createFileManager(root);
+  fs.writeFileSync(path.join(received, 'ghost.txt'), 'temp');
+  assert.doesNotThrow(() => raceMgr.assertCapacity(10));
+
+  // Corrupted permissions in devices.json are rejected on load
+  const devRoot = temporary(t);
+  fs.writeFileSync(path.join(devRoot, 'devices.json'), JSON.stringify([{
+    id: 'd1', name: 'Phone', tokenHash: 'a'.repeat(64), pairedAt: 1000, permissions: { view: 'yes' },
+  }]));
+  assert.throws(() => createDeviceStore(devRoot), /Invalid trusted-device store/);
+});
