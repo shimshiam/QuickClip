@@ -166,9 +166,21 @@ function createFileManager(dataDir, policy = createPolicy()) {
   // shortcut: free space is not re-read mid-upload, so another app filling the disk shows up as a write error; re-read it every few MB if that matters.
   function reserveCapacity(bytes) {
     assertCapacity(bytes, false); reservedBytes += bytes;
+    const snapshot = usage;
     let released = false;
-    // Released once the chunk is written, so its bytes now count as used.
-    return () => { if (!released) { released = true; reservedBytes -= bytes; usage.used += bytes; usage.free -= bytes; } };
+    return () => {
+      if (released) return;
+      released = true;
+      reservedBytes -= bytes;
+      // A deletion invalidates the scan. A newer scan may already include this
+      // write. In either case let the next reservation read the current total.
+      if (usage !== snapshot) {
+        usage = null;
+        return;
+      }
+      usage.used += bytes;
+      usage.free -= bytes;
+    };
   }
   function getStorageUsage() {
     usage = scanUsage();
@@ -345,7 +357,11 @@ function createFileManager(dataDir, policy = createPolicy()) {
    * @returns {object[]}
    */
   function listFiles() {
-    return index.map((entry) => ({ ...entry, available: isSafePath(entry.path) && fs.existsSync(entry.path) }));
+    return index.map((entry) => ({
+      ...entry,
+      available: isSafePath(entry.path) && fs.existsSync(entry.path),
+      expired: !isShared(entry),
+    }));
   }
 
   /**
@@ -374,8 +390,60 @@ function createFileManager(dataDir, policy = createPolicy()) {
     const nextIndex = index.filter((_, i) => i !== entryIdx);
     saveIndex(nextIndex);
     index = nextIndex;
+    usage = null;
     console.log(`[FileManager] Deleted file: ${entry.name}`);
     return true;
+  }
+
+  /**
+   * Batch-delete multiple files from disk and persist the updated index once.
+   * Files that fail to unlink (for example, open in another app) stay listed
+   * for retry while every other requested copy is removed.
+   *
+   * @param {string[]} ids
+   * @returns {{ deleted: string[], deletedCount: number, freedBytes: number, failed: Array<{ id: string, name: string, error: string }> }}
+   */
+  function deleteFiles(ids) {
+    if (!Array.isArray(ids)) throw new Error('Invalid file ID list');
+    const requested = new Set(ids.filter((id) => typeof id === 'string' && id.length > 0));
+    if (requested.size === 0) return { deleted: [], deletedCount: 0, freedBytes: 0, failed: [] };
+
+    const deleted = [];
+    const deletedSet = new Set();
+    const failed = [];
+    let freedBytes = 0;
+
+    for (const entry of index) {
+      if (!requested.has(entry.id)) continue;
+      if (isSafePath(entry.path)) {
+        try {
+          if (fs.existsSync(entry.path)) {
+            fs.unlinkSync(entry.path);
+          }
+        } catch (err) {
+          if (err.code !== 'ENOENT') {
+            console.error('[FileManager] Failed to delete file from disk:', entry.name, err.message);
+            failed.push({ id: entry.id, name: entry.name, error: err.message });
+            continue;
+          }
+        }
+      } else {
+        console.warn('[FileManager] Refusing to delete path outside receivedDir:', entry.path);
+      }
+      deleted.push(entry.id);
+      deletedSet.add(entry.id);
+      freedBytes += Number(entry.size) || 0;
+    }
+
+    if (deletedSet.size > 0) {
+      const nextIndex = index.filter((entry) => !deletedSet.has(entry.id));
+      saveIndex(nextIndex);
+      index = nextIndex;
+      usage = null;
+      console.log(`[FileManager] Batch deleted ${deleted.length} file(s) (${freedBytes} bytes)`);
+    }
+
+    return { deleted, deletedCount: deleted.length, freedBytes, failed };
   }
 
   /**
@@ -440,6 +508,7 @@ function createFileManager(dataDir, policy = createPolicy()) {
     getFile,
     listFiles,
     deleteFile,
+    deleteFiles,
     openFile,
     revealFile,
   };

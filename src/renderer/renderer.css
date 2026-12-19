@@ -220,6 +220,10 @@ button, input, select {
   color: inherit;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -1123,11 +1127,17 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .clip-meta,
 .file-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 7px;
+  row-gap: 3px;
+  column-gap: 6px;
   margin-top: 4px;
   font-size: 11.5px;
   color: var(--text-tertiary);
+}
+
+.file-meta > span {
+  white-space: nowrap;
 }
 
 .source-badge {
@@ -1150,18 +1160,284 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 }
 
 /* ---------- Files Tab ---------- */
-.file-sort-select {
+.file-sort-select,
+.file-filter-select {
   height: 31px;
-  padding: 0 10px;
+  padding: 0 9px;
   border-radius: var(--radius-sm);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
 
-.file-sort-select option {
+.file-sort-select option,
+.file-filter-select option {
   background: var(--select-menu-bg);
   color: var(--select-menu-text);
+}
+
+.files-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.files-controls[hidden] {
+  display: none;
+}
+
+.files-filter-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.files-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.files-search-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.files-filter-selects {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.file-filter-select {
+  width: 100%;
+  min-width: 0;
+  height: 31px;
+  font-size: 11.5px;
+  padding: 0 8px;
+}
+
+.file-filter-select.active-filter {
+  border-color: var(--accent-ring);
+  color: var(--accent);
+}
+
+.files-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-2);
+}
+
+.files-batch-bar.has-selection {
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
+}
+
+.batch-bar-left,
+.batch-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.batch-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.file-checkbox {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.file-checkbox-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.btn-chip-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(217, 119, 6, 0.32);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: filter 0.14s ease, border-color 0.14s ease;
+}
+
+.btn-chip-warning:hover {
+  filter: brightness(1.06);
+  border-color: var(--warning);
+}
+
+.btn-chip-warning.active {
+  background: var(--warning);
+  color: #ffffff;
+  border-color: var(--warning);
+}
+
+.btn-danger-solid {
+  background: linear-gradient(180deg, #ef4444 0%, #dc2626 55%, #b91c1c 100%);
+  color: #ffffff;
+  border: 1px solid rgba(153, 27, 27, 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 1px 3px rgba(220, 38, 38, 0.28);
+}
+
+.btn-danger-solid:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.btn-danger-solid:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.file-item.selected {
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
+}
+
+.file-status-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 5px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.file-status-badge.expired {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.file-status-badge.missing {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.empty-reset-btn {
+  margin-top: 12px;
+}
+
+.batch-delete-modal {
+  width: min(480px, 94vw);
+}
+
+.batch-delete-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  border: 1px solid rgba(220, 38, 38, 0.24);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.batch-delete-summary strong {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.batch-delete-summary-meta {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.batch-delete-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.batch-delete-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+}
+
+.batch-delete-row .file-icon {
+  width: 30px;
+  height: 30px;
+  font-size: 9.5px;
+  border-radius: 7px;
+}
+
+.batch-delete-row-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.batch-delete-row-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batch-delete-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.batch-delete-row-size {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.batch-delete-error {
+  font-size: 12px;
+  color: var(--danger);
+  min-height: 16px;
+}
+
+.batch-delete-error:empty {
+  display: none;
 }
 
 .file-dropzone {
@@ -1270,9 +1546,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .file-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-shrink: 0;
   flex-wrap: wrap;
+}
+
+.file-actions .btn-sm {
+  padding: 4px 8px;
 }
 
 /* ---------- Empty State ---------- */
@@ -1891,6 +2171,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
   .pair-intro { align-items: center; }
   .pair-status-row, .pair-actions-row { justify-content: center; }
   .setup-strip { grid-template-columns: 1fr; }
+  .files-filter-selects { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .footer-right { display: none; }
 }
 

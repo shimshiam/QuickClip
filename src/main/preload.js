@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('quickclip', {
   revokeDevice: (id) => ipcRenderer.invoke('revoke-device', id),
   disconnectAll: () => ipcRenderer.invoke('disconnect-all'),
   deleteFile: (id) => ipcRenderer.invoke('delete-file', id),
+  deleteFiles: (ids) => ipcRenderer.invoke('delete-files', ids),
 
   /** Fetch current server / connection status. */
   getStatus: () => ipcRenderer.invoke('get-status'),

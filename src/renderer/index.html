@@ -373,6 +373,66 @@
           <span class="dropzone-quota" id="dropzoneQuota">0 / 2,048 MB</span>
         </div>
 
+        <div class="files-controls" id="filesControls" hidden>
+          <div class="files-filter-bar">
+            <div class="files-search-row">
+              <div class="search-input-wrap files-search-wrap">
+                <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+                </svg>
+                <input type="search" id="fileSearch" class="search-input" placeholder="Search saved files…" aria-label="Search saved files" />
+              </div>
+              <button type="button" id="clearFileFiltersBtn" class="btn chrome-btn btn-sm" hidden>Reset filters</button>
+            </div>
+            <div class="files-filter-selects">
+              <select id="fileTypeFilter" class="file-filter-select chrome-btn" aria-label="Filter by file type">
+                <option value="all">All types</option>
+                <option value="images">Images</option>
+                <option value="media">Video &amp; Audio</option>
+                <option value="documents">Documents</option>
+                <option value="archives">Archives</option>
+                <option value="other">Other</option>
+              </select>
+              <select id="fileSourceFilter" class="file-filter-select chrome-btn" aria-label="Filter by source">
+                <option value="all">Any source</option>
+                <option value="device">From Phone</option>
+                <option value="desktop">From Windows</option>
+              </select>
+              <select id="fileStatusFilter" class="file-filter-select chrome-btn" aria-label="Filter by age or status">
+                <option value="all">Any age</option>
+                <option value="expired">Expired shares</option>
+                <option value="active">Active shares</option>
+                <option value="older-24h">Older than 24h</option>
+                <option value="older-7d">Older than 7d</option>
+                <option value="older-30d">Older than 30d</option>
+                <option value="unavailable">Missing on disk</option>
+              </select>
+              <select id="fileSizeFilter" class="file-filter-select chrome-btn" aria-label="Filter by file size">
+                <option value="all">Any size</option>
+                <option value="gt-1mb">Over 1 MB</option>
+                <option value="gt-10mb">Over 10 MB</option>
+                <option value="gt-50mb">Over 50 MB</option>
+                <option value="lt-1mb">Under 1 MB</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="files-batch-bar surface-card" id="filesBatchBar">
+            <div class="batch-bar-left">
+              <label class="batch-select-all">
+                <input type="checkbox" id="selectAllFilesCheckbox" class="file-checkbox" aria-label="Select all visible saved files" />
+                <span id="filesSelectionSummary">Select all</span>
+              </label>
+              <button type="button" id="quickExpiredCleanupBtn" class="btn-chip-warning" hidden>Expired (0)</button>
+            </div>
+            <div class="batch-bar-actions">
+              <button type="button" id="clearFileSelectionBtn" class="btn btn-ghost btn-sm" hidden>Clear</button>
+              <button type="button" id="batchDeleteFilesBtn" class="btn btn-danger-solid btn-sm" hidden>Delete Selected</button>
+              <button type="button" id="deleteMatchingFilesBtn" class="btn chrome-btn btn-sm btn-danger-text" hidden>Delete Filtered</button>
+            </div>
+          </div>
+        </div>
+
         <div class="files-list" id="filesList">
           <!-- Items rendered by JS -->
         </div>
@@ -384,8 +444,9 @@
             <line x1="9" y1="13" x2="15" y2="13" opacity="0.4" />
             <line x1="9" y1="17" x2="13" y2="17" opacity="0.3" />
           </svg>
-          <p class="empty-title">No files shared or received yet</p>
-          <p class="empty-subtitle">Drop files above, click "Share File with Mobile", or send files from your iPhone</p>
+          <p class="empty-title" id="filesEmptyTitle">No files shared or received yet</p>
+          <p class="empty-subtitle" id="filesEmptySub">Drop files above, click "Share File with Mobile", or send files from your iPhone</p>
+          <button type="button" id="filesEmptyResetBtn" class="btn chrome-btn btn-sm empty-reset-btn" hidden>Reset filters</button>
         </div>
       </section>
 
@@ -545,7 +606,25 @@
     </div>
   </dialog>
 
+  <!-- ====== Batch Delete Saved Copies Confirmation Modal ====== -->
+  <dialog id="batchDeleteModal" class="password-review batch-delete-modal" aria-labelledby="batchDeleteTitle">
+    <div class="review-header">
+      <h2 id="batchDeleteTitle">Delete saved copies</h2>
+      <p id="batchDeleteSubtitle">Only QuickClip's saved copies in runtime storage will be removed. Original source files are untouched.</p>
+    </div>
+    <div class="review-body">
+      <div class="batch-delete-summary" id="batchDeleteSummary"></div>
+      <div id="batchDeleteFileList" class="batch-delete-list"></div>
+      <p id="batchDeleteError" class="batch-delete-error" role="alert"></p>
+    </div>
+    <div class="review-actions review-footer">
+      <button type="button" class="btn chrome-btn" id="batchDeleteCancel">Cancel</button>
+      <button type="button" class="btn btn-danger-solid" id="batchDeleteConfirm">Delete copies</button>
+    </div>
+  </dialog>
+
   <script src="../pwa/file-preview.js"></script>
+  <script src="file-filters.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

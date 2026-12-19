@@ -47,12 +47,29 @@
     clipboardMetaSub:     $('#clipboardMetaSubtitle'),
     clearHistoryBtn:      $('#clearHistoryBtn'),
 
-    filesList:            $('#filesList'),
-    filesEmpty:           $('#filesEmpty'),
-    fileDropzone:         $('#fileDropzone'),
-    sendFilesBtn:         $('#sendFilesBtn'),
-    fileSortSelect:       $('#fileSortSelect'),
-    filesMetaSub:         $('#filesMetaSubtitle'),
+    filesList:              $('#filesList'),
+    filesEmpty:             $('#filesEmpty'),
+    filesEmptyTitle:        $('#filesEmptyTitle'),
+    filesEmptySub:          $('#filesEmptySub'),
+    filesEmptyResetBtn:     $('#filesEmptyResetBtn'),
+    filesControls:          $('#filesControls'),
+    fileSearch:             $('#fileSearch'),
+    fileTypeFilter:         $('#fileTypeFilter'),
+    fileSourceFilter:       $('#fileSourceFilter'),
+    fileStatusFilter:       $('#fileStatusFilter'),
+    fileSizeFilter:         $('#fileSizeFilter'),
+    clearFileFiltersBtn:    $('#clearFileFiltersBtn'),
+    filesBatchBar:          $('#filesBatchBar'),
+    selectAllFilesCheckbox: $('#selectAllFilesCheckbox'),
+    filesSelectionSummary:  $('#filesSelectionSummary'),
+    quickExpiredCleanupBtn: $('#quickExpiredCleanupBtn'),
+    clearFileSelectionBtn:  $('#clearFileSelectionBtn'),
+    batchDeleteFilesBtn:    $('#batchDeleteFilesBtn'),
+    deleteMatchingFilesBtn: $('#deleteMatchingFilesBtn'),
+    fileDropzone:           $('#fileDropzone'),
+    sendFilesBtn:           $('#sendFilesBtn'),
+    fileSortSelect:         $('#fileSortSelect'),
+    filesMetaSub:           $('#filesMetaSubtitle'),
 
     settingSyncText:      $('#settingSyncText'),
     settingSyncImages:    $('#settingSyncImages'),
@@ -72,6 +89,14 @@
   let activeClipFilter = 'all';
   let clipSearchQuery = '';
   let syncPaused = false;
+
+  const FileFilterLib = window.FileFilters;
+  let allFiles = [];
+  let visibleFiles = [];
+  let fileFilters = FileFilterLib ? FileFilterLib.defaultFilters() : { search: '', type: 'all', source: 'all', status: 'all', size: 'all' };
+  let selectedFileIds = new Set();
+  let lastClickedFileId = null;
+  let currentFileTtlHours = 24;
 
   // ---------- Toast Notifications ----------
   function showToast(message, type = 'success') {
@@ -353,6 +378,7 @@
         : 'Set a password to enable protected joining.';
       const clipTtl = settings.clipboardTtlMinutes || 15;
       const fileTtl = settings.fileTtlHours || 24;
+      currentFileTtlHours = fileTtl;
       $('#settingClipboardTtl').value = clipTtl;
       $('#settingFileTtl').value = fileTtl;
       $('#settingStorageQuota').value = settings.storageQuotaMB || 2048;
@@ -378,7 +404,9 @@
         maxHistory: dom.settingMaxHistory ? Number(dom.settingMaxHistory.value) : 50,
       };
       if (!await window.quickclip.updateSettings(updated)) throw new Error('Settings could not be saved');
+      currentFileTtlHours = updated.fileTtlHours || 24;
       await refreshHistory();
+      await refreshFiles();
       await refreshStorageUsage();
       if (dom.clipboardMetaSub) dom.clipboardMetaSub.textContent = `Session-only · Auto-expires after ${updated.clipboardTtlMinutes} min`;
       if (dom.filesMetaSub) dom.filesMetaSub.textContent = `Up to 500 MB per file · Shares expire after ${updated.fileTtlHours}h`;
@@ -1010,19 +1038,264 @@
     return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
   }
 
+  function isExpiredEntry(file) {
+    return FileFilterLib ? FileFilterLib.isFileExpired(file, currentFileTtlHours) : Boolean(file.expired);
+  }
+
+  function summarizeList(files) {
+    return FileFilterLib ? FileFilterLib.summarizeFiles(files) : {
+      count: files.length,
+      totalBytes: files.reduce((acc, f) => acc + (Number(f.size) || 0), 0),
+    };
+  }
+
+  function filtersAreActive() {
+    return FileFilterLib ? FileFilterLib.hasActiveFilters(fileFilters) : false;
+  }
+
+  function resetFileFilters() {
+    fileFilters = FileFilterLib ? FileFilterLib.defaultFilters() : { search: '', type: 'all', source: 'all', status: 'all', size: 'all' };
+    if (dom.fileSearch) dom.fileSearch.value = '';
+    if (dom.fileTypeFilter) dom.fileTypeFilter.value = 'all';
+    if (dom.fileSourceFilter) dom.fileSourceFilter.value = 'all';
+    if (dom.fileStatusFilter) dom.fileStatusFilter.value = 'all';
+    if (dom.fileSizeFilter) dom.fileSizeFilter.value = 'all';
+    renderFilteredFiles();
+  }
+
+  function toggleFileSelection(fileId, checked, shiftKey) {
+    if (shiftKey && lastClickedFileId && lastClickedFileId !== fileId) {
+      const start = visibleFiles.findIndex((f) => f.id === lastClickedFileId);
+      const end = visibleFiles.findIndex((f) => f.id === fileId);
+      if (start !== -1 && end !== -1) {
+        const [lo, hi] = start < end ? [start, end] : [end, start];
+        for (let i = lo; i <= hi; i++) {
+          if (checked) selectedFileIds.add(visibleFiles[i].id);
+          else selectedFileIds.delete(visibleFiles[i].id);
+        }
+        lastClickedFileId = fileId;
+        syncFileSelectionUI();
+        return;
+      }
+    }
+    if (checked) selectedFileIds.add(fileId);
+    else selectedFileIds.delete(fileId);
+    lastClickedFileId = fileId;
+    syncFileSelectionUI();
+  }
+
+  function syncFileSelectionUI() {
+    if (!dom.filesList) return;
+    for (const row of dom.filesList.children) {
+      const id = row.dataset.id;
+      const isSelected = selectedFileIds.has(id);
+      row.classList.toggle('selected', isSelected);
+      const box = row.querySelector('.file-select-checkbox');
+      if (box) box.checked = isSelected;
+    }
+
+    const activeFilters = filtersAreActive();
+    if (dom.fileTypeFilter) dom.fileTypeFilter.classList.toggle('active-filter', fileFilters.type !== 'all');
+    if (dom.fileSourceFilter) dom.fileSourceFilter.classList.toggle('active-filter', fileFilters.source !== 'all');
+    if (dom.fileStatusFilter) dom.fileStatusFilter.classList.toggle('active-filter', fileFilters.status !== 'all');
+    if (dom.fileSizeFilter) dom.fileSizeFilter.classList.toggle('active-filter', fileFilters.size !== 'all');
+    if (dom.clearFileFiltersBtn) dom.clearFileFiltersBtn.hidden = !activeFilters;
+
+    const expiredCount = allFiles.filter((file) => isExpiredEntry(file)).length;
+    if (dom.quickExpiredCleanupBtn) {
+      dom.quickExpiredCleanupBtn.hidden = expiredCount === 0;
+      dom.quickExpiredCleanupBtn.textContent = `Expired (${expiredCount})`;
+      dom.quickExpiredCleanupBtn.classList.toggle('active', fileFilters.status === 'expired');
+      dom.quickExpiredCleanupBtn.title = 'Filter to expired shares and select them for deletion';
+    }
+
+    const selectedVisible = visibleFiles.filter((file) => selectedFileIds.has(file.id));
+    const selectedSummary = summarizeList(selectedVisible);
+    const visibleSummary = summarizeList(visibleFiles);
+
+    if (dom.selectAllFilesCheckbox) {
+      dom.selectAllFilesCheckbox.disabled = visibleFiles.length === 0;
+      dom.selectAllFilesCheckbox.checked = visibleFiles.length > 0 && selectedVisible.length === visibleFiles.length;
+      dom.selectAllFilesCheckbox.indeterminate = selectedVisible.length > 0 && selectedVisible.length < visibleFiles.length;
+    }
+
+    if (dom.filesBatchBar) {
+      dom.filesBatchBar.classList.toggle('has-selection', selectedVisible.length > 0);
+    }
+
+    if (dom.filesSelectionSummary) {
+      if (selectedVisible.length > 0) {
+        dom.filesSelectionSummary.textContent = `${selectedVisible.length} of ${visibleFiles.length} selected · ${formatBytes(selectedSummary.totalBytes)}`;
+      } else if (activeFilters) {
+        dom.filesSelectionSummary.textContent = `Showing ${visibleFiles.length} of ${allFiles.length} · ${formatBytes(visibleSummary.totalBytes)}`;
+      } else {
+        dom.filesSelectionSummary.textContent = `Select all (${allFiles.length})`;
+      }
+    }
+
+    if (dom.clearFileSelectionBtn) dom.clearFileSelectionBtn.hidden = selectedVisible.length === 0;
+
+    if (dom.batchDeleteFilesBtn) {
+      dom.batchDeleteFilesBtn.hidden = selectedVisible.length === 0;
+      if (selectedVisible.length > 0) {
+        dom.batchDeleteFilesBtn.textContent = `Delete Selected (${selectedVisible.length} · ${formatBytes(selectedSummary.totalBytes)})`;
+      }
+    }
+
+    if (dom.deleteMatchingFilesBtn) {
+      const showMatching = selectedVisible.length === 0 && visibleFiles.length > 0 && (activeFilters || allFiles.length > 1);
+      dom.deleteMatchingFilesBtn.hidden = !showMatching;
+      if (showMatching) {
+        const prefix = activeFilters ? 'Delete Filtered' : 'Delete All';
+        dom.deleteMatchingFilesBtn.textContent = `${prefix} (${visibleFiles.length} · ${formatBytes(visibleSummary.totalBytes)})`;
+      }
+    }
+  }
+
+  async function runBatchDelete(targets) {
+    const ids = targets.map((file) => file.id);
+    if (typeof window.quickclip.deleteFiles === 'function') {
+      return window.quickclip.deleteFiles(ids);
+    }
+    // Fallback for test harnesses that only expose single deleteFile.
+    const deleted = [];
+    const failed = [];
+    let freedBytes = 0;
+    for (const file of targets) {
+      try {
+        await window.quickclip.deleteFile(file.id);
+        deleted.push(file.id);
+        freedBytes += Number(file.size) || 0;
+      } catch (err) {
+        failed.push({ id: file.id, name: file.name, error: err?.message || 'Delete failed' });
+      }
+    }
+    return { deleted, deletedCount: deleted.length, freedBytes, failed };
+  }
+
+  function openBatchDeleteModal(targets) {
+    if (!targets || targets.length === 0) return;
+    const dialog = $('#batchDeleteModal');
+    const titleEl = $('#batchDeleteTitle');
+    const summaryEl = $('#batchDeleteSummary');
+    const listEl = $('#batchDeleteFileList');
+    const errorEl = $('#batchDeleteError');
+    const confirmBtn = $('#batchDeleteConfirm');
+    const cancelBtn = $('#batchDeleteCancel');
+    if (!dialog) return;
+
+    const summary = summarizeList(targets);
+    const expiredCount = targets.filter((f) => isExpiredEntry(f)).length;
+    const activeCount = targets.length - expiredCount;
+    const copyWord = targets.length === 1 ? 'copy' : 'copies';
+
+    titleEl.textContent = `Delete ${targets.length} saved ${copyWord}?`;
+    const parts = [];
+    if (expiredCount > 0) parts.push(`${expiredCount} expired`);
+    if (activeCount > 0) parts.push(`${activeCount} still shared with phones`);
+    summaryEl.innerHTML = `
+      <strong>Reclaims ${escapeHTML(formatBytes(summary.totalBytes))}</strong>
+      <span class="batch-delete-summary-meta">${escapeHTML(parts.join(' · '))}</span>
+    `;
+
+    listEl.replaceChildren();
+    for (const file of targets) {
+      const ext = extensionInfo(file.name);
+      const isDesktop = file.origin === 'desktop';
+      const expired = isExpiredEntry(file);
+      const row = document.createElement('div');
+      row.className = 'batch-delete-row';
+      row.innerHTML = `
+        <div class="file-icon ${ext.cls}">${escapeHTML(ext.label)}</div>
+        <div class="batch-delete-row-info">
+          <div class="batch-delete-row-name" title="${escapeAttr(file.name)}">${escapeHTML(file.name)}</div>
+          <div class="batch-delete-row-meta">
+            <span class="source-badge ${isDesktop ? 'local' : 'iphone'}">${isDesktop ? 'Windows' : 'Phone'}</span>
+            ${expired ? '<span class="file-status-badge expired">Expired</span>' : ''}
+            ${file.available === false ? '<span class="file-status-badge missing">Missing</span>' : ''}
+            <span>${relativeTime(file.date || file.timestamp)}</span>
+          </div>
+        </div>
+        <span class="batch-delete-row-size">${formatBytes(file.size)}</span>
+      `;
+      listEl.append(row);
+    }
+
+    errorEl.textContent = '';
+    confirmBtn.textContent = `Delete ${targets.length} ${targets.length === 1 ? 'Copy' : 'Copies'}`;
+    confirmBtn.disabled = false;
+    cancelBtn.disabled = false;
+
+    let deleting = false;
+    dialog.oncancel = (event) => { if (deleting) event.preventDefault(); };
+    dialog.onclick = (event) => {
+      if (deleting || event.target !== dialog) return;
+      const bounds = dialog.getBoundingClientRect();
+      if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) {
+        dialog.close();
+      }
+    };
+    cancelBtn.onclick = () => { if (!deleting) dialog.close(); };
+    confirmBtn.onclick = async () => {
+      deleting = true;
+      confirmBtn.disabled = true;
+      cancelBtn.disabled = true;
+      confirmBtn.textContent = 'Deleting…';
+      errorEl.textContent = '';
+      try {
+        const result = await runBatchDelete(targets);
+        for (const id of (result.deleted || [])) selectedFileIds.delete(id);
+        await refreshFiles();
+        await refreshStorageUsage();
+        const deletedCount = result.deletedCount ?? (result.deleted ? result.deleted.length : 0);
+        const failed = result.failed || [];
+        if (deletedCount === 0 && failed.length > 0) {
+          errorEl.textContent = `Could not delete ${failed.length === 1 ? failed[0].name : `${failed.length} files`}: ${failed[0].error || 'file may be open in another app'}`;
+          confirmBtn.textContent = `Retry (${targets.length})`;
+          confirmBtn.disabled = false;
+          cancelBtn.disabled = false;
+          return;
+        }
+        dialog.close();
+        if (failed.length > 0) {
+          showToast(`Deleted ${deletedCount} saved ${deletedCount === 1 ? 'copy' : 'copies'} (${formatBytes(result.freedBytes)} freed); ${failed.length} could not be deleted`, 'error');
+        } else if (deletedCount > 0) {
+          showToast(`Deleted ${deletedCount} saved ${deletedCount === 1 ? 'copy' : 'copies'} (${formatBytes(result.freedBytes)} freed)`);
+        }
+      } catch (err) {
+        errorEl.textContent = cleanIpcError(err, 'Could not delete saved copies');
+        confirmBtn.textContent = `Delete ${targets.length} ${targets.length === 1 ? 'Copy' : 'Copies'}`;
+        confirmBtn.disabled = false;
+        cancelBtn.disabled = false;
+      } finally {
+        deleting = false;
+      }
+    };
+
+    dialog.showModal();
+  }
+
   function renderFileItem(file) {
     const el = document.createElement('div');
     el.className = 'file-item';
     const ext = extensionInfo(file.name);
+    const isDesktop = file.origin === 'desktop';
+    const expired = isExpiredEntry(file);
 
     el.innerHTML = `
+      <label class="file-checkbox-wrap" title="Select for batch delete">
+        <input type="checkbox" class="file-checkbox file-select-checkbox" aria-label="Select ${escapeAttr(file.name)}" />
+      </label>
       <div class="file-icon ${ext.cls}">${escapeHTML(ext.label)}</div>
       <div class="file-body">
         <div class="file-name" title="${escapeAttr(file.name)}">${escapeHTML(file.name)}</div>
         <div class="file-meta">
+          <span class="source-badge ${isDesktop ? 'local' : 'iphone'}">${isDesktop ? 'Windows' : 'Phone'}</span>
+          ${expired ? '<span class="file-status-badge expired">Expired</span>' : ''}
+          ${file.available === false ? '<span class="file-status-badge missing">Missing</span>' : ''}
           <span>${formatBytes(file.size)}</span>
           <span>·</span>
-          <span>${relativeTime(file.date || file.timestamp)}</span>
+          <span class="file-time">${relativeTime(file.date || file.timestamp)}</span>
         </div>
       </div>
       <div class="file-actions">
@@ -1030,6 +1303,14 @@
         <button class="btn btn-ghost btn-sm file-folder-btn" title="Show in Explorer">Folder</button>
       </div>
     `;
+
+    const checkbox = el.querySelector('.file-select-checkbox');
+    checkbox.checked = selectedFileIds.has(file.id);
+    el.classList.toggle('selected', checkbox.checked);
+    checkbox.addEventListener('click', (event) => {
+      event.stopPropagation();
+      toggleFileSelection(file.id, checkbox.checked, event.shiftKey);
+    });
 
     FilePreview.attach(el.querySelector('.file-icon'), file, async () => {
       const result = await window.quickclip.previewFile(file.id);
@@ -1054,6 +1335,7 @@
       if (!window.confirm('Delete the QuickClip saved copy? The original source file will not be deleted.')) return;
       try {
         await window.quickclip.deleteFile(file.id);
+        selectedFileIds.delete(file.id);
         await refreshFiles();
         await refreshStorageUsage();
       } catch (_) {
@@ -1064,21 +1346,50 @@
     return el;
   }
 
+  function renderFilteredFiles() {
+    if (!dom.filesList) return;
+    const existingIds = new Set(allFiles.map((file) => file.id));
+    for (const id of [...selectedFileIds]) {
+      if (!existingIds.has(id)) selectedFileIds.delete(id);
+    }
+
+    const filtered = FileFilterLib
+      ? FileFilterLib.filterFiles(allFiles, fileFilters, { fileTtlHours: currentFileTtlHours })
+      : allFiles;
+    visibleFiles = sortFiles(filtered, getFileSort());
+
+    if (dom.navFilesCount) dom.navFilesCount.textContent = String(allFiles.length);
+    if (dom.filesControls) dom.filesControls.hidden = allFiles.length === 0;
+
+    reconcileRows(dom.filesList, visibleFiles, renderFileItem);
+    syncFileSelectionUI();
+
+    if (visibleFiles.length === 0) {
+      if (dom.filesEmpty) {
+        dom.filesEmpty.classList.add('visible');
+        const hasHiddenFiles = allFiles.length > 0;
+        if (dom.filesEmptyTitle) {
+          dom.filesEmptyTitle.textContent = hasHiddenFiles ? 'No matching saved files' : 'No files shared or received yet';
+        }
+        if (dom.filesEmptySub) {
+          dom.filesEmptySub.textContent = hasHiddenFiles
+            ? 'Try adjusting or resetting your filters above'
+            : 'Drop files above, click "Share File with Mobile", or send files from your iPhone';
+        }
+        if (dom.filesEmptyResetBtn) dom.filesEmptyResetBtn.hidden = !hasHiddenFiles;
+      }
+      dom.filesList.style.display = 'none';
+      return;
+    }
+
+    if (dom.filesEmpty) dom.filesEmpty.classList.remove('visible');
+    dom.filesList.style.display = 'flex';
+  }
+
   async function refreshFiles() {
     try {
-      const files = (await window.quickclip.getFiles()) || [];
-      if (!dom.filesList) return;
-      reconcileRows(dom.filesList, sortFiles(files, getFileSort()), renderFileItem);
-      if (dom.navFilesCount) dom.navFilesCount.textContent = String(files.length);
-
-      if (files.length === 0) {
-        if (dom.filesEmpty) dom.filesEmpty.classList.add('visible');
-        dom.filesList.style.display = 'none';
-        return;
-      }
-
-      if (dom.filesEmpty) dom.filesEmpty.classList.remove('visible');
-      dom.filesList.style.display = 'flex';
+      allFiles = (await window.quickclip.getFiles()) || [];
+      renderFilteredFiles();
     } catch (err) {
       console.error('Failed to refresh files:', err);
     }
@@ -1089,7 +1400,77 @@
     dom.fileSortSelect.addEventListener('change', () => {
       const selectedSort = FILE_SORT_OPTIONS.has(dom.fileSortSelect.value) ? dom.fileSortSelect.value : 'newest';
       localStorage.setItem(FILE_SORT_KEY, selectedSort);
-      refreshFiles();
+      renderFilteredFiles();
+    });
+  }
+
+  if (dom.fileSearch) {
+    dom.fileSearch.addEventListener('input', () => {
+      fileFilters.search = dom.fileSearch.value;
+      renderFilteredFiles();
+    });
+  }
+
+  for (const [el, key] of [
+    [dom.fileTypeFilter, 'type'],
+    [dom.fileSourceFilter, 'source'],
+    [dom.fileStatusFilter, 'status'],
+    [dom.fileSizeFilter, 'size'],
+  ]) {
+    if (!el) continue;
+    el.addEventListener('change', () => {
+      fileFilters[key] = el.value || 'all';
+      renderFilteredFiles();
+    });
+  }
+
+  if (dom.clearFileFiltersBtn) dom.clearFileFiltersBtn.addEventListener('click', resetFileFilters);
+  if (dom.filesEmptyResetBtn) dom.filesEmptyResetBtn.addEventListener('click', resetFileFilters);
+
+  if (dom.selectAllFilesCheckbox) {
+    dom.selectAllFilesCheckbox.addEventListener('change', () => {
+      const checked = dom.selectAllFilesCheckbox.checked;
+      for (const file of visibleFiles) {
+        if (checked) selectedFileIds.add(file.id);
+        else selectedFileIds.delete(file.id);
+      }
+      syncFileSelectionUI();
+    });
+  }
+
+  if (dom.clearFileSelectionBtn) {
+    dom.clearFileSelectionBtn.addEventListener('click', () => {
+      selectedFileIds.clear();
+      lastClickedFileId = null;
+      syncFileSelectionUI();
+    });
+  }
+
+  if (dom.quickExpiredCleanupBtn) {
+    dom.quickExpiredCleanupBtn.addEventListener('click', () => {
+      fileFilters = FileFilterLib ? { ...FileFilterLib.defaultFilters(), status: 'expired' } : { search: '', type: 'all', source: 'all', status: 'expired', size: 'all' };
+      if (dom.fileSearch) dom.fileSearch.value = '';
+      if (dom.fileTypeFilter) dom.fileTypeFilter.value = 'all';
+      if (dom.fileSourceFilter) dom.fileSourceFilter.value = 'all';
+      if (dom.fileStatusFilter) dom.fileStatusFilter.value = 'expired';
+      if (dom.fileSizeFilter) dom.fileSizeFilter.value = 'all';
+      renderFilteredFiles();
+      selectedFileIds.clear();
+      for (const file of visibleFiles) selectedFileIds.add(file.id);
+      syncFileSelectionUI();
+    });
+  }
+
+  if (dom.batchDeleteFilesBtn) {
+    dom.batchDeleteFilesBtn.addEventListener('click', () => {
+      const targets = visibleFiles.filter((file) => selectedFileIds.has(file.id));
+      openBatchDeleteModal(targets);
+    });
+  }
+
+  if (dom.deleteMatchingFilesBtn) {
+    dom.deleteMatchingFilesBtn.addEventListener('click', () => {
+      openBatchDeleteModal([...visibleFiles]);
     });
   }
 

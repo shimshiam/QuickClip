@@ -170,6 +170,14 @@ app.whenReady().then(async () => {
     'get-storage-usage': () => fileManager.getStorageUsage(),
     'get-network-interfaces': () => ({ candidates: [{ name: 'Wi-Fi', address: '127.0.0.1' }], preferred: null, activeIP: '127.0.0.1', port: 8443 }),
     'get-history': monitor.getHistory, 'get-files': () => fileManager.listFiles(), 'get-settings': () => ({ ...policy.get(), hasPairingPassword: !!savedPasswordHash }),
+    'delete-file': (_event, id) => fileManager.deleteFile(id),
+    'delete-files': (_event, ids) => fileManager.deleteFiles(ids),
+    'preview-file': (_event, id) => {
+      const file = fileManager.getFile(id);
+      const info = file && require('../src/pwa/file-preview').profile(file);
+      if (!info) throw new Error('Preview unavailable');
+      return { bytes: fs.readFileSync(file.path), type: info.type };
+    },
     'get-server-info': () => ({}),
     'get-trusted-devices': () => server.devices.list().map(device => ({ ...device,
       connected: api.getConnectedDevices().some(client => client.deviceId === device.id) })),
@@ -304,8 +312,90 @@ app.whenReady().then(async () => {
   await desktop.webContents.executeJavaScript("document.querySelector('#trustedDevices .device-remove').click()");
   await eventually(phone, "document.body.textContent.includes('Device access was removed')");
   assert.equal(await phone.webContents.executeJavaScript("localStorage.getItem('quickclip_device_token')"), null);
+
+  // Batch file filtering, multi-selection, and confirmation modal checks.
+  const largeImgPng = nativeImage.createFromBitmap(Buffer.alloc(700 * 500 * 4, 180), { width: 700, height: 500 }).toPNG();
+  const extraFiles = [
+    fileManager.saveFile(Buffer.concat([largeImgPng, Buffer.alloc(1200 * 1024, 0)]), 'holiday-photo.png'),
+    fileManager.saveFile(Buffer.alloc(500, 66), 'archive-old.zip'),
+  ];
+  const localSrc = path.join(root, 'desktop-report.pdf');
+  fs.writeFileSync(localSrc, '%PDF-1.4\nreport');
+  const desktopSample = fileManager.saveDesktopFile(localSrc);
+  const indexPath = path.join(root, 'received', 'index.json');
+  const savedIdx = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+  const oldEntry = savedIdx.find((entry) => entry.id === extraFiles[1].id);
+  oldEntry.timestamp = Date.now() - 48 * 3600 * 1000;
+  fs.writeFileSync(indexPath, JSON.stringify(savedIdx, null, 2));
+  const reloadedManager = load('src/main/file-manager.js', { electron: isolatedElectron }).createFileManager(root, policy);
+  ipcMain.removeHandler('get-files');
+  ipcMain.removeHandler('delete-files');
+  ipcMain.removeHandler('preview-file');
+  ipcMain.handle('get-files', () => reloadedManager.listFiles());
+  ipcMain.handle('delete-files', (_event, ids) => reloadedManager.deleteFiles(ids));
+  ipcMain.handle('preview-file', (_event, id) => {
+    const file = reloadedManager.getFile(id);
+    const info = file && require('../src/pwa/file-preview').profile(file);
+    if (!info) throw new Error('Preview unavailable');
+    return { bytes: fs.readFileSync(file.path), type: info.type };
+  });
+
+  desktop.setSize(820, 700);
+  await desktop.reload();
+  await desktop.webContents.executeJavaScript("document.querySelector('[data-tab=files]').click()");
+  await eventually(desktop, "document.querySelectorAll('#filesList .file-item').length === 4");
+  assert.equal(await desktop.webContents.executeJavaScript("document.querySelector('#quickExpiredCleanupBtn').hidden"), false);
+  assert.equal(await desktop.webContents.executeJavaScript("document.querySelector('#quickExpiredCleanupBtn').textContent"), 'Expired (1)');
+
+  // Filter by source = desktop
+  await desktop.webContents.executeJavaScript("(() => { const el = document.querySelector('#fileSourceFilter'); el.value = 'desktop'; el.dispatchEvent(new Event('change')); })()");
+  await eventually(desktop, "document.querySelectorAll('#filesList .file-item').length === 1 && document.querySelector('#filesList').textContent.includes('desktop-report.pdf')");
+
+  // Reset filters, then filter by size > 1 MB
+  await desktop.webContents.executeJavaScript("document.querySelector('#clearFileFiltersBtn').click()");
+  await eventually(desktop, "document.querySelectorAll('#filesList .file-item').length === 4");
+  await desktop.webContents.executeJavaScript("(() => { const el = document.querySelector('#fileSizeFilter'); el.value = 'gt-1mb'; el.dispatchEvent(new Event('change')); })()");
+  await eventually(desktop, "document.querySelectorAll('#filesList .file-item').length === 1 && document.querySelector('#filesList').textContent.includes('holiday-photo.png')");
+
+  // Reset filters and select 2 items via checkboxes, capture Light & Dark screenshots of the Files batch view + modal
+  await desktop.webContents.executeJavaScript("document.querySelector('#clearFileFiltersBtn').click()");
+  await eventually(desktop, "document.querySelectorAll('#filesList .file-item').length === 4");
+  await desktop.webContents.executeJavaScript("(() => { const boxes = document.querySelectorAll('#filesList .file-select-checkbox'); boxes[0].click(); boxes[1].click(); })()");
+  await eventually(desktop, "!document.querySelector('#batchDeleteFilesBtn').hidden && document.querySelector('#batchDeleteFilesBtn').textContent.includes('Delete Selected (2')");
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  fs.writeFileSync(path.join(out, 'windows-files-batch-light.png'), (await desktop.webContents.capturePage()).toPNG());
+  await desktop.webContents.executeJavaScript("document.documentElement.classList.add('dark-mode')");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  fs.writeFileSync(path.join(out, 'windows-files-batch-dark.png'), (await desktop.webContents.capturePage()).toPNG());
+  await desktop.webContents.executeJavaScript("document.documentElement.classList.remove('dark-mode')");
+
+  // Click one-click Expired chip -> filters to expired and selects it -> open confirmation modal & delete
+  await desktop.webContents.executeJavaScript("document.querySelector('#quickExpiredCleanupBtn').click()");
+  await eventually(desktop, "document.querySelectorAll('#filesList .file-item').length === 1 && document.querySelector('#batchDeleteFilesBtn').textContent.includes('Delete Selected (1')");
+  await desktop.webContents.executeJavaScript("document.querySelector('#batchDeleteFilesBtn').click()");
+  await eventually(desktop, "document.querySelector('#batchDeleteModal').open && document.querySelector('#batchDeleteFileList').textContent.includes('archive-old.zip')");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  fs.writeFileSync(path.join(out, 'windows-files-batch-modal.png'), (await desktop.webContents.capturePage()).toPNG());
+  await desktop.webContents.executeJavaScript("document.querySelector('#batchDeleteConfirm').click()");
+  await eventually(desktop, "!document.querySelector('#batchDeleteModal').open && document.querySelectorAll('#filesList .file-item').length === 0");
+  assert.equal(reloadedManager.listFiles().length, 3);
+  assert.equal(reloadedManager.listFiles().some((f) => f.id === extraFiles[1].id), false);
+
+  // Reset filters and delete filtered desktop file via "Delete Filtered" without selecting checkboxes
+  await desktop.webContents.executeJavaScript("document.querySelector('#filesEmptyResetBtn').click()");
+  await eventually(desktop, "document.querySelectorAll('#filesList .file-item').length === 3");
+  await desktop.webContents.executeJavaScript("(() => { const el = document.querySelector('#fileSourceFilter'); el.value = 'desktop'; el.dispatchEvent(new Event('change')); })()");
+  await eventually(desktop, "!document.querySelector('#deleteMatchingFilesBtn').hidden && document.querySelector('#deleteMatchingFilesBtn').textContent.includes('Delete Filtered (1')");
+  await desktop.webContents.executeJavaScript("document.querySelector('#deleteMatchingFilesBtn').click()");
+  await eventually(desktop, "document.querySelector('#batchDeleteModal').open && document.querySelector('#batchDeleteFileList').textContent.includes('desktop-report.pdf')");
+  await desktop.webContents.executeJavaScript("document.querySelector('#batchDeleteConfirm').click()");
+  await eventually(desktop, "!document.querySelector('#batchDeleteModal').open");
+  assert.equal(reloadedManager.listFiles().length, 2);
+  assert.equal(reloadedManager.listFiles().some((f) => f.id === desktopSample.id), false);
+  assert.equal(fs.existsSync(localSrc), true, 'original Windows source file must remain untouched');
+
   assert.deepEqual(errors, []);
-  console.log('PASS: native pixel change detection and PNG decoding, phone text/image acknowledgements, full-resolution Copy, pause/resume, reload hydration, desktop preload and Copy, pairing, re-pairing without duplicates, remote-access blocking, reenabling, and device revocation.');
+  console.log('PASS: native pixel change detection and PNG decoding, phone text/image acknowledgements, full-resolution Copy, pause/resume, reload hydration, desktop preload and Copy, pairing, re-pairing without duplicates, remote-access blocking, reenabling, device revocation, and batch file filtering/deletion.');
 }).then(() => finish(0), (err) => { console.error(err); finish(1); });
 
 function finish(code) {

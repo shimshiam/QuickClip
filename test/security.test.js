@@ -139,6 +139,31 @@ test('upload chunks count toward the quota without rescanning the folders', (t) 
   manager.assertCapacity(101 * 1024 * 1024); // a fresh scan finds the chunks were never really written
 });
 
+test('an in-flight upload can finish after saved copies are deleted or storage is rescanned', (t) => {
+  const root = temporary(t);
+  const manager = load('src/main/file-manager.js', {
+    electron: fakeElectron(), fs: { ...fs, statfsSync: () => ({ bavail: 1024 ** 3, bsize: 1 }) },
+  }).createFileManager(root, createPolicy({ storageQuotaMB: 500 }));
+  const tmp = path.join(root, 'tmp');
+  fs.mkdirSync(tmp);
+  const partial = path.join(tmp, 'partial');
+  const a = manager.saveFile(Buffer.from('first'), 'first.txt');
+  const b = manager.saveFile(Buffer.from('second'), 'second.txt');
+  for (const change of [() => manager.deleteFile(a.id), () => manager.deleteFiles([b.id]), manager.getStorageUsage]) {
+    const finish = manager.reserveCapacity(4);
+    fs.appendFileSync(partial, '1234');
+    change();
+    finish();
+    finish();
+    const expected = fs.statSync(partial).size + fs.statSync(path.join(root, 'received', 'index.json')).size
+      + manager.listFiles().reduce((total, file) => total + file.size, 0);
+    const fit = manager.reserveCapacity(500 * 1024 * 1024 - expected);
+    assert.throws(() => manager.reserveCapacity(1), /quota/);
+    fit();
+    assert.equal(manager.getStorageUsage().usedBytes, expected);
+  }
+});
+
 test('dangerous file types and misleading names are blocked, including opening legacy files', async (t) => {
   for (const name of ['RUN.EXE', 'script.ps1', 'link.lnk', 'report.docm', 'run.bat. ', 'safe.txt:run.exe', 'report\u202eexe.txt']) {
     assert.throws(() => assertSafeFile(name), /blocked|invalid/);

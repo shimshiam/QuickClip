@@ -293,6 +293,13 @@ function registerIPCHandlers() {
     broadcastRaw(JSON.stringify({ type: 'history-changed' }));
     return removed;
   });
+  handleMain('delete-files', (_event, ids) => {
+    const result = fileManager.deleteFiles(ids);
+    if (result.deletedCount > 0) {
+      broadcastRaw(JSON.stringify({ type: 'history-changed' }));
+    }
+    return result;
+  });
   handleMain('copy-history-item', (_event, id) => copyHistoryItem(id));
   handleMain('get-qr-code', async () => {
     try {
