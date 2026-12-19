@@ -308,7 +308,9 @@ function createFileManager(dataDir, policy = createPolicy()) {
     assertSafeFile(originalName);
     const safeName = sanitizeFileName(originalName);
     assertSafeFile(safeName);
-    assertCapacity(fs.statSync(sourcePath).size);
+    const source = fs.statSync(sourcePath);
+    if (!source.isFile()) throw new Error('Choose individual files. Folders cannot be shared.');
+    assertCapacity(source.size);
     const id = crypto.randomUUID();
     const fileName = `${id}_${safeName}`;
     const fullPath = path.join(receivedDir, fileName);

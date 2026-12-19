@@ -262,16 +262,13 @@ function shareLocalFilePaths(filePaths) {
       const entry = fileManager.saveDesktopFile(filePath);
       sentFiles.push(entry);
       broadcastFileAvailable(entry);
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('file-received', entry);
-      }
     } catch (fileErr) {
       console.error('[IPC] Failed to save/send file:', filePath, fileErr.message);
       errors.push(`${path.basename(filePath)}: ${fileErr.message}`);
     }
   }
   if (sentFiles.length > 0) {
-    showBalloon('QuickClip', `Shared ${sentFiles.length} file(s) with mobile devices`);
+    showBalloon('QuickClip', `${sentFiles.length} ${sentFiles.length === 1 ? 'file' : 'files'} ready to share`);
   }
   if (errors.length > 0 && sentFiles.length === 0) {
     throw new Error(errors[0]);

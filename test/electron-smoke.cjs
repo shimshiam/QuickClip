@@ -46,6 +46,26 @@ async function eventually(window, expression) {
   throw new Error(`UI condition not met: ${expression}`);
 }
 
+// Drive Chromium's drag pipeline with disk-backed Files. A synthetic File
+// created in page JavaScript has no path for Electron's webUtils to resolve.
+async function dropFiles(window, files) {
+  const wc = window.webContents;
+  const point = await wc.executeJavaScript(`(() => {
+    const rect = document.querySelector('.dropzone-title').getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  })()`);
+  wc.debugger.attach();
+  try {
+    for (const type of ['dragEnter', 'dragOver', 'drop']) {
+      await wc.debugger.sendCommand('Input.dispatchDragEvent', {
+        type, ...point, data: { items: [], files, dragOperationsMask: 1 },
+      });
+    }
+  } finally {
+    wc.debugger.detach();
+  }
+}
+
 app.whenReady().then(async () => {
   // The transport tests below use a fake clipboard. Check the actual API too:
   // Electron 44 made reads asynchronous and removed readImage/writeImage.
@@ -71,7 +91,7 @@ app.whenReady().then(async () => {
   assert.equal(monitor.getHistory().length, 2);
   monitor.clearHistory(); image = nativeImage.createEmpty(); pollClipboard();
   const cert = await generateCertificates(root, '127.0.0.1');
-  server = api.createServer(cert, { port: 0, dataDir: root, fileManager,
+  server = api.createServer(cert, { host: '127.0.0.1', port: 0, dataDir: root, fileManager,
     policy, getHistoryFn: monitor.getHistory, getImagePathFn: monitor.getImagePath, writeToClipboardFn: monitor.writeToClipboard });
   await once(server.httpsServer, 'listening');
   const base = `https://127.0.0.1:${server.httpsServer.address().port}`;
@@ -170,6 +190,14 @@ app.whenReady().then(async () => {
     'get-storage-usage': () => fileManager.getStorageUsage(),
     'get-network-interfaces': () => ({ candidates: [{ name: 'Wi-Fi', address: '127.0.0.1' }], preferred: null, activeIP: '127.0.0.1', port: 8443 }),
     'get-history': monitor.getHistory, 'get-files': () => fileManager.listFiles(), 'get-settings': () => ({ ...policy.get(), hasPairingPassword: !!savedPasswordHash }),
+    'share-file-paths': (_event, paths) => {
+      policy.assert('file');
+      return paths.map(source => {
+        const entry = fileManager.saveDesktopFile(source);
+        api.broadcastFileAvailable(entry);
+        return entry;
+      });
+    },
     'delete-file': (_event, id) => fileManager.deleteFile(id),
     'delete-files': (_event, ids) => fileManager.deleteFiles(ids),
     'preview-file': (_event, id) => {
@@ -198,6 +226,43 @@ app.whenReady().then(async () => {
   desktop.webContents.on('console-message', (_event, level, message) => { if (level >= 3) errors.push(message); });
   await desktop.loadFile(path.resolve(__dirname, '../src/renderer/index.html'));
   await eventually(desktop, "!!document.querySelector('.clip-copy-btn')");
+  await desktop.webContents.executeJavaScript("document.querySelector('[data-tab=files]').click()");
+  const sources = ['Résumé 1.txt', 'notes 2.txt'].map(name => path.join(root, name));
+  for (const source of sources) fs.writeFileSync(source, 'Contents of ' + path.basename(source));
+  await dropFiles(desktop, sources);
+  await eventually(desktop, "document.querySelectorAll('#filesList .file-item').length === 2 && !document.querySelector('#fileDropzone.drag-over')");
+  await eventually(phone, "document.querySelectorAll('#files-list .item-card').length === 2");
+  const dropped = fileManager.listFiles();
+  assert.deepEqual(Array.from(dropped, item => item.name), sources.map(source => path.basename(source)));
+  // Exercise Save through the real ticket and download routes. Capture the
+  // file just before the phone would open its native share sheet.
+  await phone.webContents.executeJavaScript(`
+    document.querySelector('[data-tab=files]').click();
+    window.savedDrops = new Map();
+    Object.defineProperties(navigator, {
+      canShare: { configurable: true, value: () => true },
+      share: { configurable: true, value: async ({ files: [file] }) => {
+        window.savedDrops.set(file.name, await file.text());
+      } },
+    });
+    document.querySelectorAll('#files-list .item-action-btn').forEach(button => button.click());
+  `);
+  await eventually(phone, 'window.savedDrops.size === 2');
+  for (const item of dropped) {
+    assert.equal(item.origin, 'desktop');
+    const downloaded = await phone.webContents.executeJavaScript(`window.savedDrops.get(${JSON.stringify(item.name)})`);
+    assert.equal(downloaded, 'Contents of ' + item.name);
+  }
+  await phone.webContents.executeJavaScript(`
+    delete navigator.share; delete navigator.canShare; delete window.savedDrops;
+    document.querySelector('[data-tab=clipboard]').click();
+  `);
+  fileManager.deleteFiles(dropped.map(item => item.id));
+  for (const source of sources) assert.equal(fs.readFileSync(source, 'utf8'), 'Contents of ' + path.basename(source));
+  api.broadcastRaw(JSON.stringify({ type: 'history-changed' }));
+  await eventually(phone, "!document.querySelector('#files-list .item-card')");
+  await desktop.webContents.executeJavaScript("document.querySelector('[data-tab=pair]').click()");
+  console.log('PASS: disk-backed desktop drop, phone listing and authenticated downloads, originals preserved.');
   await desktop.webContents.executeJavaScript("document.querySelector('#requirePasscode').click()");
   await eventually(desktop, "!document.querySelector('#pairingPasswordForm').hidden");
   await desktop.webContents.executeJavaScript("document.querySelector('#pairingPassword').value = 'My joining password! 42'; document.querySelector('#pairingPasswordForm').requestSubmit()");

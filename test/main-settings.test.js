@@ -51,6 +51,7 @@ test('application startup, IPC settings persistence, failure rollback and tray p
   assert.equal(first.ipc.get('update-settings')({}, { syncText: false, syncImages: false, syncFiles: false, maxHistory: 3 }), true);
   assert.equal(first.options.policy.allows('text'), false);
   await assert.rejects(first.ipc.get('select-and-send-files')(), /disabled/);
+  assert.throws(() => first.ipc.get('share-file-paths')({}, []), /disabled/);
   first.fail();
   assert.equal(first.ipc.get('update-settings')({}, { requirePasscode: true }), false);
   assert.equal(first.options.policy.get().requirePasscode, false);
@@ -95,6 +96,7 @@ test('application startup, IPC settings persistence, failure rollback and tray p
   assert.equal(third.options.devices.authenticate(kept.token), kept.deviceId);
   assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'config.json'))).pairingPasswordHash, beforeFailure);
   second.pause(true); assert.equal(second.options.policy.allows('text'), false);
+  assert.throws(() => second.ipc.get('share-file-paths')({}, []), /paused/);
   second.pause(false); assert.equal(second.options.policy.allows('text'), true);
   assert.equal(second.ipc.get('set-sync-paused')({}, true), true);
   assert.equal(second.ipc.get('get-sync-paused')({}), true);

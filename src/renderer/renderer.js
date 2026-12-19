@@ -1474,17 +1474,27 @@
     });
   }
 
+  async function showShareResult(sent, requested = 0) {
+    if (!sent?.length) {
+      if (requested) showToast('Could not read the dropped files. Try Share File with Mobile.', 'error');
+      return;
+    }
+    await refreshFiles();
+    await refreshStorageUsage();
+    if (sent.length < requested) {
+      showToast(`${sent.length} of ${requested} files ready to share. ${requested - sent.length} skipped.`, 'error');
+    } else {
+      showToast(`${sent.length} ${sent.length === 1 ? 'file' : 'files'} ready to share`);
+    }
+  }
+
   async function triggerSelectAndSendFiles() {
     if (!dom.sendFilesBtn || dom.sendFilesBtn.disabled) return;
     dom.sendFilesBtn.disabled = true;
     dom.sendFilesBtn.setAttribute('aria-busy', 'true');
     try {
       const sent = await window.quickclip.selectAndSendFiles();
-      if (sent && sent.length > 0) {
-        await refreshFiles();
-        await refreshStorageUsage();
-        showToast(`${sent.length} file(s) ready to share`);
-      }
+      await showShareResult(sent);
     } catch (err) {
       console.error('Failed to share files:', err);
       showToast(cleanIpcError(err, 'Failed to share file'), 'error');
@@ -1509,6 +1519,7 @@
     ['dragenter', 'dragover'].forEach((evt) => {
       dom.fileDropzone.addEventListener(evt, (event) => {
         event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
         dom.fileDropzone.classList.add('drag-over');
       });
     });
@@ -1519,15 +1530,16 @@
       });
     });
     dom.fileDropzone.addEventListener('drop', async (event) => {
-      const files = event.dataTransfer?.files;
-      if (!files || !files.length || typeof window.quickclip.shareDroppedFiles !== 'function') return;
+      // Electron's context bridge preserves File objects but loses the FileList
+      // wrapper. Snapshot the files while the drop event still grants access.
+      const files = Array.from(event.dataTransfer?.files || []);
+      if (!files.length) {
+        showToast('Drop files from File Explorer or click to choose files.', 'error');
+        return;
+      }
       try {
         const sent = await window.quickclip.shareDroppedFiles(files);
-        if (sent && sent.length > 0) {
-          await refreshFiles();
-          await refreshStorageUsage();
-          showToast(`${sent.length} file(s) ready to share`);
-        }
+        await showShareResult(sent, files.length);
       } catch (err) {
         showToast(cleanIpcError(err, 'Failed to share dropped file'), 'error');
       }

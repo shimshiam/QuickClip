@@ -104,6 +104,7 @@ test('expired file shares disappear remotely without deleting saved or original 
     Date: class extends Date { static now() { return now; } },
   }).createFileManager(root, createPolicy({ fileTtlHours: 1 }));
   const original = path.join(root, 'original.txt'); fs.writeFileSync(original, 'private');
+  assert.throws(() => manager.saveDesktopFile(root), /Folders cannot be shared/);
   const file = manager.saveDesktopFile(original);
   assert.ok(manager.sharedFile(file.id)); now += 3600000;
   assert.equal(manager.sharedFile(file.id), null);
