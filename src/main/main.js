@@ -2,7 +2,7 @@
 
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, powerMonitor } = require('electron');
 
 // Disable GPU acceleration to prevent renderer crashes
 app.disableHardwareAcceleration();
@@ -36,6 +36,7 @@ const { generateCertificates, acknowledgeRotation } = require('./certificates');
 const {
   getLocalIP,
   getNetworkInterfaces,
+  followNetwork,
   generateQRCode,
   startMDNS,
   stopMDNS,
@@ -51,6 +52,7 @@ const LEGACY_DATA_DIR = path.join(__dirname, '..', '..', 'data');
 let DATA_DIR;
 let CONFIG_PATH;
 const DEFAULT_PORT = 8443;
+const NETWORK_CHECK_MS = 5000;
 const ICON_PATH = path.join(__dirname, '..', '..', 'assets', 'tray-icon.png');
 
 // ── State ───────────────────────────────────────────────────────────────────────
@@ -62,6 +64,12 @@ let syncPolicy;
 let runningServer;
 let devices;
 let expiryTimer;
+let certData;
+let networkTimer;
+let lastAdapter = null; // adapter last served on; kept while the network is away
+let pendingIP = null;   // address seen by one check, acted on when the next one agrees
+let relisten = false;   // the network dropped or the PC slept, so the old socket may be dead
+let rebinding = false;
 
 // ── Config persistence ──────────────────────────────────────────────────────────
 
@@ -122,6 +130,45 @@ function selectNetwork(preferred) {
     app.quit();
   } catch (err) {
     dialog.showErrorBox('Network interface could not be changed', err.message);
+  }
+}
+
+const listenOn = (ip) => ({
+  // Listen only on the selected adapter, not on every network the PC is on.
+  host: ip,
+  hostnames: [ip, '127.0.0.1', 'localhost'],
+});
+
+/** Follow the PC's address while running: DHCP changes, sleep, new Wi-Fi, or a late network. */
+async function checkNetwork() {
+  if (rebinding || app.isQuiting) return;
+  const next = followNetwork(config.networkInterface, lastAdapter);
+  const ip = next?.address || '127.0.0.1';
+  if (ip !== serverInfo.ip) relisten = true;
+  if (!relisten && runningServer.httpsServer.listening) return;
+  // Two checks must agree, so a flapping adapter does not keep moving the server.
+  if (ip !== pendingIP) { pendingIP = ip; return; }
+  rebinding = true;
+  try {
+    // Coming back on the same address needs no new certificate or pairing code.
+    // Every certificate also covers 127.0.0.1, so losing the network needs none either.
+    const moved = !!next && ip !== lastAdapter?.address;
+    if (moved) certData = await generateCertificates(DATA_DIR, ip);
+    if (next) lastAdapter = next;
+    if (moved) devices.invalidateInvitation();
+    serverInfo = { ...serverInfo, ip };
+    stopMDNS();
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('network-change', moved);
+    await runningServer.rebind(certData, listenOn(ip));
+    relisten = false;
+    pendingIP = null;
+    startMDNS(serverInfo.port, ip);
+    console.log(`[Main] QuickClip moved to https://${ip}:${serverInfo.port}`);
+    if (moved) showBalloon('QuickClip', `Now at ${ip}. If your phone does not reconnect, scan a new pairing code.`);
+  } catch (err) {
+    console.error('[Main] Could not move to the new address; retrying:', err.message);
+  } finally {
+    rebinding = false;
   }
 }
 
@@ -585,9 +632,10 @@ app.on('ready', async () => {
     const localIP = getLocalIP(config.networkInterface);
     const port = config.port || DEFAULT_PORT;
     serverInfo = { ip: localIP, port };
+    lastAdapter = getNetworkInterfaces().find((entry) => entry.address === localIP) || null;
 
     // 2. Generate TLS certificates
-    const certData = await generateCertificates(DATA_DIR, localIP);
+    certData = await generateCertificates(DATA_DIR, localIP);
 
     // 3. Create file manager
     fileManager = createFileManager(DATA_DIR, syncPolicy);
@@ -605,9 +653,7 @@ app.on('ready', async () => {
       writeToClipboardFn: writeToClipboard,
       getImagePathFn: getImagePath,
       policy: syncPolicy,
-      hostnames: [localIP, '127.0.0.1', 'localhost'],
-      // Listen only on the selected adapter, not on every network the PC is on.
-      host: localIP,
+      ...listenOn(localIP),
     });
     await new Promise((resolve, reject) => {
       runningServer.httpsServer.once('listening', resolve);
@@ -654,6 +700,11 @@ app.on('ready', async () => {
     // 10. Advertise via mDNS
     startMDNS(port, localIP);
 
+    // 11. Follow later address changes
+    networkTimer = setInterval(checkNetwork, NETWORK_CHECK_MS);
+    networkTimer.unref();
+    powerMonitor.on('resume', () => { relisten = true; checkNetwork(); });
+
     console.log(`[Main] QuickClip running at https://${localIP}:${port}`);
   } catch (err) {
     console.error('[Main] Fatal initialisation error:', err);
@@ -666,6 +717,7 @@ app.on('before-quit', () => {
   app.isQuiting = true;
   stopMonitoring();
   clearInterval(expiryTimer);
+  clearInterval(networkTimer);
   clearHistory();
   if (runningServer) {
     for (const client of runningServer.wss.clients) client.terminate();

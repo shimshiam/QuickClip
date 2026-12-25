@@ -33,13 +33,13 @@ test('application startup, IPC settings persistence, failure rollback and tray p
     }, broadcastClipboard() {}, broadcastFileAvailable() {}, getConnectedDevices: () => [],
     onDeviceConnect() {}, onDeviceDisconnect() {}, onFileReceived() {}, broadcastSettings() {}, broadcastRaw() {} };
     load('src/main/main.js', {
-      electron: { ...electron, app, BrowserWindow: Window, ipcMain: { handle: (name, fn) => ipc.set(name, fn) },
+      electron: { ...electron, app, powerMonitor: new EventEmitter(), BrowserWindow: Window, ipcMain: { handle: (name, fn) => ipc.set(name, fn) },
         dialog: { showErrorBox: (_title, message) => assert.fail(message), showOpenDialog: async () => ({ canceled: true }) } },
       './clipboard-monitor': monitor, './server': server,
       './file-manager': load('src/main/file-manager.js', { electron }),
       './storage': { migrateData: () => data, atomicJSON: (file, value) => { if (failSave) throw new Error('Simulated disk failure'); atomicJSON(file, value); } },
       './certificates': { generateCertificates: async () => ({}) },
-      './network': { getLocalIP: () => '127.0.0.1', generatePairingToken: () => 'unused', startMDNS() {}, stopMDNS() {} },
+      './network': { getLocalIP: () => '127.0.0.1', getNetworkInterfaces: () => [], generatePairingToken: () => 'unused', startMDNS() {}, stopMDNS() {} },
       './tray': { createTray() {}, updateTooltip() {}, showBalloon() {}, onPauseToggle: (cb) => { pauseCallback = cb; } },
     }, { process });
     await app.listeners('ready')[0]();

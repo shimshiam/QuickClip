@@ -86,6 +86,13 @@ contextBridge.exposeInMainWorld('quickclip', {
     return () => ipcRenderer.removeListener('sync-pause-change', handler);
   },
 
+  /** The server moved; `moved` is true when phones need the new address. */
+  onNetworkChange: (callback) => {
+    const handler = (_event, moved) => callback(Boolean(moved));
+    ipcRenderer.on('network-change', handler);
+    return () => ipcRenderer.removeListener('network-change', handler);
+  },
+
   /**
    * Subscribe to clipboard changes pushed from the main process.
    * @param {(data: object) => void} callback

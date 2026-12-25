@@ -43,6 +43,19 @@ test('manual override can select a VPN, follow DHCP, and fall back when unavaila
   assert.equal(api.getLocalIP(null), '192.168.1.3');
 });
 
+test('a running server keeps its address among equals and never drifts to an adapter nobody chose', () => {
+  const wifi = { name: 'Wi-Fi', address: '192.168.1.42' };
+  const follow = (interfaces, preferred, last) => network(interfaces).followNetwork(preferred, last)?.address;
+  assert.equal(follow({ 'Wi-Fi': [address('192.168.1.42')], Ethernet: [address('192.168.1.7')] }, null, wifi), '192.168.1.42', 'an equal adapter is ignored');
+  assert.equal(follow({ 'Wi-Fi': [address('192.168.1.42')], Ethernet: [address('192.168.1.7')] }, { name: 'Ethernet', address: '192.168.1.7' }, wifi), '192.168.1.7', 'the chosen adapter wins');
+  assert.equal(follow({ Ethernet: [address('192.168.1.7')] }, null, wifi), '192.168.1.7');
+  assert.equal(follow({ 'Wi-Fi': [address('169.254.9.9')], Ethernet: [address('192.168.1.7')] }, null, { name: 'Wi-Fi', address: '169.254.9.9' }), '192.168.1.7', 'a real LAN replaces link-local');
+  assert.equal(follow({ Tailscale: [address('100.64.1.1')] }, null, wifi), undefined, 'a lost LAN is offline');
+  assert.equal(follow({ Tailscale: [address('100.64.1.1')] }, null, null), '100.64.1.1', 'as at startup');
+  assert.equal(follow({ Tailscale: [address('100.64.1.2')] }, null, { name: 'Tailscale', address: '100.64.1.1' }), '100.64.1.2');
+  assert.equal(follow({}, null, wifi), undefined);
+});
+
 test('tray exposes automatic and manual choices and refreshes unavailable adapters', () => {
   let tray, template, selection;
   let state = { candidates: [{ name: 'Wi-Fi', address: '192.168.1.3' }, { name: 'VPN & Mesh', address: '10.8.0.4' }], preferred: null, activeIP: '192.168.1.3' };
@@ -85,6 +98,7 @@ test('the mDNS announcement contains only the selected address', () => {
   const addresses = service.records().filter((record) => ['A', 'AAAA'].includes(record.type));
   assert.deepEqual(addresses.map((record) => `${record.type} ${record.data}`), ['A 192.168.1.10']);
   assert.ok(service.records().some((record) => record.type === 'SRV'), 'service records remain');
+  assert.equal(service.name, `QuickClip (${require('node:os').hostname().slice(0, 40)})`, 'two PCs do not share a name');
   network.stopMDNS();
 });
 

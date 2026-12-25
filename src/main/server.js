@@ -4,6 +4,7 @@ const https = require('https');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const { once } = require('events');
 const express = require('express');
 const multer = require('multer');
 const WebSocket = require('ws');
@@ -284,6 +285,8 @@ function createServer(certData, options) {
       if (!withinRateLimit(`ws:${clientIp(req)}`, 120)) return done(false, 429, 'Too many connection attempts');
       done(true);
     } });
+  // ws re-emits HTTPS server errors (logged below); without a listener a failed listen crashes the app.
+  wss.on('error', () => {});
   wss.on('connection', (ws, req) => {
     ws.on('error', (err) => console.error('[WebSocket]', err.message));
     // Credentials in the URL are no longer accepted. A distinct code makes an old,
@@ -329,7 +332,19 @@ function createServer(certData, options) {
   wss.on('close', () => clearInterval(keepalive));
   httpsServer.listen(port, host, () => console.log(`[Server] Listening on port ${httpsServer.address().port}`));
   httpsServer.on('error', (err) => console.error('[Server]', err.message));
-  return { httpsServer, wss, app, devices, enforceAccess };
+  // Move this server to another address. A second createServer would stack device
+  // listeners and lose the receipts that stop a retried transfer being written twice.
+  async function rebind(nextCert, next) {
+    for (const client of wss.clients) client.terminate();
+    if (httpsServer.listening) httpsServer.close();
+    httpsServer.closeAllConnections(); // interrupted uploads remove their own partial files
+    httpsServer.setSecureContext({ cert: nextCert.cert, key: nextCert.key, ca: nextCert.ca });
+    allowedHosts.clear();
+    for (const name of next.hostnames) allowedHosts.add(name);
+    httpsServer.listen(port, next.host);
+    await once(httpsServer, 'listening');
+  }
+  return { httpsServer, wss, app, devices, enforceAccess, rebind };
 }
 
 function broadcastRaw(data, excludeWs) {
