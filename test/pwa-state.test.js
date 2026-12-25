@@ -60,6 +60,73 @@ test('a delayed denied response cannot erase a newer authorized refresh', async 
   assert.equal(state.clipboardItems[0].content, 'current');
 });
 
+// Run one part of the production script against stand-ins for the browser APIs it uses.
+function run(from, to, state) {
+  const source = fs.readFileSync(path.join(__dirname, '../src/pwa/app.js'), 'utf8');
+  state.toasts = []; state.showToast = message => state.toasts.push(message);
+  vm.createContext(state);
+  vm.runInContext(source.slice(source.indexOf(from), source.indexOf(to)), state);
+  return state;
+}
+
+test('closing the share sheet does not download the file, but a failed share still does', async () => {
+  for (const [name, downloads] of [['AbortError', 0], ['NotAllowedError', 1]]) {
+    let clicks = 0;
+    const state = run('  async function downloadFile(', '  function addClipboardItem(', { console, Blob, File, authToken: 'test',
+      fetch: async () => ({ ok: true, json: async () => ({ url: '/api/download/x' }), blob: async () => new Blob(['x']) }),
+      navigator: { canShare: () => true, share: async () => { throw new DOMException('no', name); } },
+      document: { createElement: () => ({ style: {}, click() { clicks++; } }), body: { appendChild() {}, removeChild() {} } } });
+    await state.downloadFile({ id: '1', name: 'note.txt', size: 1 });
+    assert.equal(clicks, downloads, name);
+  }
+});
+
+test('a bad pairing code keeps an already paired phone connected', async () => {
+  const storage = (values = {}) => ({ getItem: key => values[key] ?? null, setItem(key, value) { values[key] = value; }, removeItem(key) { delete values[key]; } });
+  for (const token of ['valid', '']) {
+    const localStorage = storage({ quickclip_device_token: token }), sessionStorage = storage();
+    const state = run('  async function loadConnectionInfo()', '  function clearRemoteItems()', { console, URLSearchParams, localStorage, sessionStorage,
+      overlayStatus: {}, QuickClipDevice: { currentDeviceLabel: () => 'Phone' },
+      window: { location: { hash: '#invitation=old', hostname: '127.0.0.1', port: '8443', pathname: '/' }, history: { replaceState() {} } },
+      fetch: async () => ({ ok: false, status: 401, json: async () => ({ error: 'Pairing code expired' }) }) });
+    assert.equal(await state.loadConnectionInfo(), Boolean(token));
+    assert.equal(localStorage.getItem('quickclip_device_token'), token);
+    assert.equal(sessionStorage.getItem('quickclip_pending_invitation'), null);
+    assert.deepEqual([...state.toasts, state.overlayStatus.textContent].filter(Boolean), ['Pairing code expired']);
+  }
+});
+
+test('returning to the page reconnects at once without disturbing a live or pending connection', () => {
+  const check = (values) => {
+    const calls = [];
+    const state = run('  function checkConnectionNow()', '  function updateConnectionUI(', { WebSocket: { CONNECTING: 0 }, clearTimeout() {},
+      document: { hidden: false }, authToken: 'test', connected: false, ws: null, reconnectTimer: 1, reconnectDelay: 30000,
+      connectWebSocket: () => calls.push('connect'), sendPing: () => calls.push('ping'), ...values });
+    state.checkConnectionNow();
+    return [calls.join(), state.reconnectDelay];
+  };
+  assert.deepEqual(check({}), ['connect', 1000]);
+  assert.deepEqual(check({ connected: true }), ['ping', 30000]);
+  assert.deepEqual(check({ ws: { readyState: 0 } }), ['', 30000]);
+  assert.deepEqual(check({ document: { hidden: true } }), ['', 30000]);
+  assert.deepEqual(check({ authToken: '' }), ['', 30000]);
+});
+
+test('files over the upload limit are refused before any data is sent', async () => {
+  let sent = 0;
+  const classList = { add() {}, remove() {} };
+  const state = run('  const MAX_UPLOAD_BYTES', '  async function downloadFile(', { console, setTimeout: () => 0, clearTimeout() {}, FormData: class { append() {} },
+    serverIp: '127.0.0.1', serverPort: '8443', authToken: 'test', uploadInProgress: false, btnSendFile: {}, uploadFilename: {}, uploadPercent: {}, uploadBarFill: { style: {} }, uploadProgress: { classList },
+    XMLHttpRequest: class { constructor() { this.upload = {}; } open() {} setRequestHeader() {} send() { sent++; } } });
+  const limit = 500 * 1024 * 1024;
+  await state.uploadFile({ name: 'big.mov', size: limit + 1 });
+  assert.equal(sent, 0);
+  assert.equal(state.uploadInProgress, false, 'the next upload is not blocked');
+  assert.match(state.toasts[0], /500 MB limit/);
+  await state.uploadFile({ name: 'fits.mov', size: limit });
+  assert.equal(sent, 1);
+});
+
 test('paired devices are named after the device and browser', () => {
   const { deviceLabel } = require('../src/pwa/device-label');
   const ua = {

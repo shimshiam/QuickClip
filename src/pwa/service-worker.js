@@ -1,5 +1,5 @@
 // QuickClip app-shell cache. API responses are never cached.
-const CACHE_NAME = 'quickclip-v15';
+const CACHE_NAME = 'quickclip-v16';
 const APP_SHELL = [
   '/',
   '/index.html',

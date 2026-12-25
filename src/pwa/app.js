@@ -147,6 +147,8 @@
         sessionStorage.removeItem('quickclip_pending_invitation');
       } catch (err) {
         if (err.status === 401 || err.status === 409) sessionStorage.removeItem('quickclip_pending_invitation');
+        // A bad code must not lock out a phone whose existing pairing still works.
+        if (authToken) { showToast(err.message, 'error'); return true; }
         overlayStatus.textContent = err.message;
         return false;
       }
@@ -338,6 +340,16 @@
     reconnectDelay = Math.min(reconnectDelay * 2, 30000);
   }
 
+  // The retry delay can reach 30 s. Returning to the page or regaining Wi-Fi retries at once.
+  function checkConnectionNow() {
+    if (document.hidden || !authToken) return;
+    if (connected) { sendPing(); return; } // the socket may have died while the phone was locked
+    if (ws && ws.readyState === WebSocket.CONNECTING) return;
+    clearTimeout(reconnectTimer);
+    reconnectDelay = 1000;
+    connectWebSocket();
+  }
+
   function updateConnectionUI(isConnected) {
     if (isConnected) {
       statusDot.classList.add('connected');
@@ -411,17 +423,19 @@
   }
 
   // ─── Keepalive ───
+  function sendPing() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    wsSend({ type: 'ping' });
+    clearTimeout(pongTimeout);
+    pongTimeout = setTimeout(() => {
+      // No pong received — force reconnect
+      if (ws) ws.close();
+    }, 10000);
+  }
+
   function startPingLoop() {
     stopPingLoop();
-    pingInterval = setInterval(() => {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        wsSend({ type: 'ping' });
-        pongTimeout = setTimeout(() => {
-          // No pong received — force reconnect
-          if (ws) ws.close();
-        }, 10000);
-      }
-    }, 25000);
+    pingInterval = setInterval(sendPing, 25000);
   }
 
   function stopPingLoop() {
@@ -527,9 +541,15 @@
     fileInput.click();
   }
 
+  const MAX_UPLOAD_BYTES = 500 * 1024 * 1024; // same limit as /api/upload in server.js
+
   async function uploadFile(file) {
     if (uploadInProgress) {
       showToast('Wait for the current upload to finish', 'error');
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      showToast('File exceeds the 500 MB limit', 'error');
       return;
     }
     uploadInProgress = true;
@@ -625,7 +645,10 @@
           await navigator.share({ files: [file], title: fileItem.name });
           return;
         }
-      } catch { /* fall through to direct download */ }
+      } catch (err) {
+        if (err.name === 'AbortError') return; // the user closed the share sheet
+        /* otherwise fall through to direct download */
+      }
     }
 
     // Direct download — uses a plain <a> link so Safari streams to disk
@@ -970,6 +993,10 @@
   // ═══════════════════════════════════════════════════════
 
   function bindEvents() {
+    document.addEventListener('visibilitychange', checkConnectionNow);
+    window.addEventListener('online', checkConnectionNow);
+    window.addEventListener('pageshow', checkConnectionNow);
+
     // Send clipboard
     btnSendClipboard.addEventListener('click', () => {
       if (!connected) return;
