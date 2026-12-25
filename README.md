@@ -10,6 +10,11 @@
   ![Built with Electron, Node.js, and WebSockets](https://img.shields.io/badge/Built%20with-Electron%20%7C%20Node.js%20%7C%20WebSockets-06B6D4.svg)
 </div>
 
+<p align="center">
+  <img src="./assets/readme/quickclip-demo.gif" alt="QuickClip product demo showing pairing, clipboard sync, file transfer, and trusted devices between Windows and iPhone" width="860">
+</p>
+<p align="center"><sub><a href="./assets/readme/quickclip-demo.mp4">Watch the full 1080p demo with sound</a></sub></p>
+
 QuickClip runs an HTTPS and WebSocket server inside an Electron app on your Windows PC. An iPhone on the same local network connects through the QuickClip web app, allowing text, images, and files to move in either direction without a cloud relay.
 
 > [!IMPORTANT]
