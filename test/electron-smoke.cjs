@@ -11,7 +11,7 @@ const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
-const { load } = require('./helpers');
+const { load, fakeClipboard } = require('./helpers');
 const { createPolicy } = require('../src/main/settings');
 const { generateCertificates } = require('../src/main/certificates');
 const api = require('../src/main/server');
@@ -19,12 +19,9 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quickclip-electron-test-'));
 app.setPath('userData', path.join(root, 'electron'));
 app.disableHardwareAcceleration();
 let server, phone, desktop;
-let text = '', image = nativeImage.createEmpty();
-const isolatedElectron = { nativeImage, shell: {}, clipboard: {
-  readText: () => text, readImage: () => image,
-  writeText: (value) => { text = value; image = nativeImage.createEmpty(); },
-  writeImage: (value) => { image = value; text = ''; },
-} };
+const isolatedElectron = { ...fakeClipboard(), nativeImage, shell: {} };
+const copied = isolatedElectron.state;
+const sampleImage = (shade) => nativeImage.createFromBitmap(Buffer.alloc(400 * 300 * 4, shade), { width: 400, height: 300 }).toPNG();
 let pollClipboard;
 const monitor = load('src/main/clipboard-monitor.js', { electron: isolatedElectron }, {
   setInterval: (callback) => { pollClipboard = callback; return 1; }, clearInterval() {},
@@ -67,29 +64,36 @@ async function dropFiles(window, files) {
 }
 
 app.whenReady().then(async () => {
-  // The transport tests below use a fake clipboard. Check the actual API too:
-  // Electron 44 made reads asynchronous and removed readImage/writeImage.
+  // The transport tests below use a fake clipboard. Check the actual API too, without
+  // writing: an installed QuickClip would sync anything this test copied.
   const realElectron = require('electron');
-  for (const method of ['readText', 'writeText', 'readImage', 'writeImage']) {
+  for (const method of ['readText', 'writeText', 'read', 'write']) {
     assert.equal(typeof realElectron.clipboard[method], 'function', `Unsupported clipboard API: ${method}`);
   }
-  assert.equal(typeof realElectron.clipboard.readText(), 'string', 'Clipboard reads must be synchronous');
+  assert.equal(typeof await realElectron.clipboard.readText(), 'string');
+  const [realItem] = await realElectron.clipboard.read();
+  assert.ok(Array.isArray(realItem.types));
+  const newItem = new realElectron.ClipboardItem({ 'image/png': new Blob([sampleImage(200)], { type: 'image/png' }) });
+  assert.deepEqual(Buffer.from(await (await newItem.getType('image/png')).arrayBuffer()), sampleImage(200));
+  const pollErrors = [];
   const startupMonitor = load('src/main/clipboard-monitor.js', { electron: realElectron }, {
-    setInterval: () => 1, clearInterval() {},
+    setInterval: () => 1, clearInterval() {}, performance, console: { error: (...args) => pollErrors.push(args.join(' ')) },
   });
   startupMonitor.configure({ dataDir: path.join(root, 'startup'), syncPolicy: policy });
-  startupMonitor.startMonitoring();
+  await startupMonitor.startMonitoring();
   startupMonitor.stopMonitoring();
+  // Another app may hold the clipboard at this moment; any other failure is a bug.
+  assert.deepEqual(pollErrors.filter((message) => !message.includes('in use by another app')), []);
   assert.equal(startupMonitor.getHistory().length, 0);
   monitor.configure({ dataDir: root, syncPolicy: policy });
-  monitor.startMonitoring();
-  image = nativeImage.createFromBitmap(Buffer.alloc(400 * 300 * 4, 200), { width: 400, height: 300 });
-  pollClipboard(); pollClipboard();
+  await monitor.startMonitoring();
+  copied.image = sampleImage(200);
+  await pollClipboard(); await pollClipboard();
   assert.equal(monitor.getHistory().length, 1);
-  image = nativeImage.createFromBitmap(Buffer.alloc(400 * 300 * 4, 100), { width: 400, height: 300 });
-  pollClipboard();
+  copied.image = sampleImage(100);
+  await pollClipboard();
   assert.equal(monitor.getHistory().length, 2);
-  monitor.clearHistory(); image = nativeImage.createEmpty(); pollClipboard();
+  monitor.clearHistory(); copied.image = Buffer.alloc(0); await pollClipboard();
   const cert = await generateCertificates(root, '127.0.0.1');
   server = api.createServer(cert, { host: '127.0.0.1', port: 0, dataDir: root, fileManager,
     policy, getHistoryFn: monitor.getHistory, getImagePathFn: monitor.getImagePath, writeToClipboardFn: monitor.writeToClipboard });
@@ -146,10 +150,10 @@ app.whenReady().then(async () => {
     document.querySelector('#btn-send-clipboard').click();
   `);
   await eventually(phone, "document.querySelector('#delivery-status').textContent === 'Sent to Windows'");
-  assert.equal(text, 'phone smoke text');
+  assert.equal(copied.text, 'phone smoke text');
 
-  const png = nativeImage.createFromBitmap(Buffer.alloc(400 * 300 * 4, 200), { width: 400, height: 300 }).toPNG();
-  const result = monitor.writeToClipboard({ type: 'image', content: png }, 'local');
+  const png = sampleImage(200);
+  const result = await monitor.writeToClipboard({ type: 'image', content: png }, 'local');
   assert.equal(result.ok, true, result.error);
   api.broadcastClipboard(monitor.getHistory()[0]);
   await eventually(phone, "!!document.querySelector('.image-thumb img')");
@@ -163,10 +167,10 @@ app.whenReady().then(async () => {
     document.querySelector('#btn-send-clipboard').click();
   `);
   await eventually(phone, "document.querySelector('#delivery-status').textContent === 'Sent to Windows'");
-  assert.deepEqual(image.toBitmap(), nativeImage.createFromBuffer(png).toBitmap());
+  assert.deepEqual(nativeImage.createFromBuffer(copied.image).toBitmap(), nativeImage.createFromBuffer(png).toBitmap());
   // Validate malformed-but-PNG-shaped bytes using the real decoder too.
   const broken = Buffer.from(png.subarray(0, 24));
-  assert.equal(monitor.writeToClipboard({ type: 'image', content: broken }).ok, false);
+  assert.equal((await monitor.writeToClipboard({ type: 'image', content: broken })).ok, false);
 
   policy.pause(true); api.broadcastSettings();
   await eventually(phone, "document.querySelector('#btn-send-file').disabled && document.querySelector('#status-text').textContent.includes('paused')");
@@ -323,7 +327,7 @@ app.whenReady().then(async () => {
   const deviceId = server.devices.list()[0].id;
   // Documentation captures use the real renderers and isolated sample content.
   monitor.clearHistory();
-  monitor.writeToClipboard({ type: 'text', content: 'Project notes\nReview the mockups and share the final files.' }, 'local');
+  await monitor.writeToClipboard({ type: 'text', content: 'Project notes\nReview the mockups and share the final files.' }, 'local');
   api.broadcastClipboard(monitor.getHistory()[0]);
   const sampleFile = fileManager.saveFile(Buffer.from('Review the mockups and share the final files.'), 'Project notes.txt');
   api.broadcastFileAvailable(sampleFile);
@@ -350,7 +354,7 @@ app.whenReady().then(async () => {
   fs.writeFileSync(path.join(out, 'windows-devices-current.png'), (await desktop.webContents.capturePage()).toPNG());
   await desktop.webContents.executeJavaScript("document.querySelector('#deviceDrawer').close(); document.querySelector('[data-tab=settings]').click()");
   // Restore the image fixture needed by permission regression checks below.
-  monitor.writeToClipboard({ type: 'image', content: png }, 'local');
+  await monitor.writeToClipboard({ type: 'image', content: png }, 'local');
   api.broadcastClipboard(monitor.getHistory()[0]);
   const permissions = patch => desktop.webContents.executeJavaScript(`window.quickclip.setDevicePermissions(${JSON.stringify(deviceId)}, ${JSON.stringify(patch)})`);
   await permissions({ view: false });

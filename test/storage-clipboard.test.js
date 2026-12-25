@@ -70,28 +70,28 @@ test('failed migration never publishes partial data or changes the source', (t) 
   assert.equal(fs.readFileSync(path.join(old, 'received', 'index.json'), 'utf8'), raw);
 });
 
-test('image history stores metadata, copies full bytes, prunes and clears files', (t) => {
+test('image history stores metadata, copies full bytes, prunes and clears files', async (t) => {
   const dataDir = temporary(t), policy = createPolicy({ maxHistory: 2 });
   const electron = fakeElectron();
   const monitor = load('src/main/clipboard-monitor.js', { electron });
   monitor.configure({ dataDir, syncPolicy: policy });
   const image = Buffer.concat([pngHeader, Buffer.alloc(1024 * 1024)]);
-  const result = monitor.writeToClipboard({ type: 'image', content: image });
+  const result = await monitor.writeToClipboard({ type: 'image', content: image });
   assert.equal(result.ok, true);
   const imagePath = monitor.getImagePath(result.id);
   assert.equal(monitor.getHistory()[0].content, undefined);
   assert.ok(JSON.stringify(monitor.getHistory()).length < 1000);
   electron.state.image = Buffer.alloc(0);
-  assert.equal(monitor.copyHistoryItem(result.id).ok, true);
+  assert.equal((await monitor.copyHistoryItem(result.id)).ok, true);
   assert.deepEqual(electron.state.image, image);
-  monitor.writeToClipboard({ type: 'text', content: 'next' });
+  await monitor.writeToClipboard({ type: 'text', content: 'next' });
   assert.equal(fs.existsSync(imagePath), true);
   policy.update({ maxHistory: 1 }); monitor.trimHistory();
   assert.equal(fs.existsSync(imagePath), false);
   assert.equal(monitor.getHistory().length, 1);
   monitor.clearHistory();
   assert.deepEqual(fs.readdirSync(path.join(dataDir, 'clipboard-images')), []);
-  assert.equal(monitor.copyHistoryItem(result.id).ok, false);
+  assert.equal((await monitor.copyHistoryItem(result.id)).ok, false);
 });
 
 test('migration retains unavailable index entries without blocking intact files', (t) => {
@@ -104,25 +104,25 @@ test('migration retains unavailable index entries without blocking intact files'
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(target, 'migration.json'))).missingFileIds, ['missing']);
 });
 
-test('remote writes do not echo and a new local change is detected immediately', (t) => {
+test('remote writes do not echo and a new local change is detected immediately', async (t) => {
   const dataDir = temporary(t), policy = createPolicy(), electron = fakeElectron();
   let poll;
   const monitor = load('src/main/clipboard-monitor.js', { electron }, {
     setInterval: (callback) => { poll = callback; return 1; }, clearInterval() {},
   });
-  monitor.configure({ dataDir, syncPolicy: policy }); monitor.startMonitoring();
+  monitor.configure({ dataDir, syncPolicy: policy }); await monitor.startMonitoring();
   const events = []; monitor.onClipboardChange((item) => events.push(item));
-  monitor.writeToClipboard({ type: 'text', content: 'remote' }); poll();
+  await monitor.writeToClipboard({ type: 'text', content: 'remote' }); await poll();
   assert.equal(events.length, 1);
-  electron.clipboard.writeText('local immediately'); poll();
+  await electron.clipboard.writeText('local immediately'); await poll();
   assert.equal(events[1].source, 'local');
-  policy.update({ syncText: false }); electron.clipboard.writeText('private'); poll();
+  policy.update({ syncText: false }); await electron.clipboard.writeText('private'); await poll();
   assert.equal(events.length, 2);
-  assert.equal(monitor.writeToClipboard({ type: 'text', content: 'disabled' }).ok, false);
+  assert.equal((await monitor.writeToClipboard({ type: 'text', content: 'disabled' })).ok, false);
 });
 
 for (const type of ['text', 'image']) {
-  test(`copying received ${type} history does not echo, including while sync is paused`, (t) => {
+  test(`copying received ${type} history does not echo, including while sync is paused`, async (t) => {
     const electron = fakeElectron(), policy = createPolicy();
     let poll;
     const monitor = load('src/main/clipboard-monitor.js', { electron }, {
@@ -130,37 +130,37 @@ for (const type of ['text', 'image']) {
     });
     const dataDir = temporary(t);
     monitor.configure({ dataDir, syncPolicy: policy });
-    monitor.startMonitoring();
+    await monitor.startMonitoring();
     const outbound = [], events = [];
     monitor.onClipboardChange((item) => {
       events.push(item);
       if (item.source === 'local') outbound.push(item);
     });
     const content = type === 'text' ? 'from iPhone' : pngHeader;
-    const received = monitor.writeToClipboard({ type, content });
+    const received = await monitor.writeToClipboard({ type, content });
     assert.equal(received.ok, true);
-    electron.clipboard.writeText('another Windows copy'); poll();
+    await electron.clipboard.writeText('another Windows copy'); await poll();
     assert.equal(outbound.length, 1);
     const originalHistory = JSON.stringify(monitor.getHistory());
     for (const paused of [false, true]) {
       policy.pause(paused);
-      const copied = monitor.copyHistoryItem(received.id);
+      const copied = await monitor.copyHistoryItem(received.id);
       assert.equal(copied.ok, true);
       assert.equal(copied.id, received.id);
       if (type === 'text') assert.equal(electron.state.text, content);
       else assert.deepEqual(electron.state.image, content);
-      poll(); poll();
+      await poll(); await poll();
       assert.equal(outbound.length, 1);
       assert.equal(events.length, 2);
       assert.equal(JSON.stringify(monitor.getHistory()), originalHistory);
       if (type === 'image') assert.equal(fs.readdirSync(path.join(dataDir, 'clipboard-images')).length, 1);
     }
-    policy.pause(false); poll();
-    electron.clipboard.writeText('new Windows copy'); poll();
+    policy.pause(false); await poll();
+    await electron.clipboard.writeText('new Windows copy'); await poll();
     assert.equal(outbound.length, 2);
     assert.equal(outbound[1].content, 'new Windows copy');
-    assert.equal(monitor.copyHistoryItem(outbound[0].id).ok, true);
-    poll();
+    assert.equal((await monitor.copyHistoryItem(outbound[0].id)).ok, true);
+    await poll();
     assert.equal(outbound.length, 2);
     assert.equal(events.length, 3);
     assert.equal(monitor.getHistory().length, 3);
@@ -179,14 +179,14 @@ test('settings reject invalid values without mutating current policy', () => {
   policy.pause(false); assert.equal(policy.allows('text'), true);
 });
 
-test('image dimensions reject oversized decoded images before invoking native decoding', (t) => {
+test('image dimensions reject oversized decoded images before invoking native decoding', async (t) => {
   const electron = fakeElectron();
   let calls = 0;
   electron.nativeImage.createFromBuffer = () => { calls++; throw new Error('Must not decode'); };
   const monitor = load('src/main/clipboard-monitor.js', { electron });
   monitor.configure({ dataDir: temporary(t), syncPolicy: createPolicy() });
   const bomb = Buffer.from(pngHeader); bomb.writeUInt32BE(1000000, 16);
-  assert.equal(monitor.writeToClipboard({ type: 'image', content: bomb }).ok, false);
+  assert.equal((await monitor.writeToClipboard({ type: 'image', content: bomb })).ok, false);
   assert.equal(calls, 0);
   assert.throws(() => imageSize(Buffer.from('invalid')));
   const jpeg = Buffer.from([255,216,255,192,0,11,8,0,30,0,40,1,1,17,0]);
@@ -202,6 +202,7 @@ test('unfinished images expire and the same socket accepts the next transfer', a
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.match(output[0].error, /expired/);
   ws.emit('message', Buffer.from(JSON.stringify({ type: 'clipboard-text', id: 'text', content: 'next' })), false);
+  await new Promise(setImmediate);
   assert.equal(output[1].ok, true);
   ws.emit('close');
 });
@@ -223,35 +224,35 @@ test('phone waits for acknowledgement and retries with the same ID', async (t) =
   assert.equal(states.at(-1).error, 'Clipboard busy');
 });
 
-test('secrets marked private by password managers are never synced', (t) => {
+test('secrets marked private by password managers are never synced', async (t) => {
   const dataDir = temporary(t), policy = createPolicy(), electron = fakeElectron();
   let poll;
   const monitor = load('src/main/clipboard-monitor.js', { electron }, {
     setInterval: (callback) => { poll = callback; return 1; }, clearInterval() {},
   });
-  monitor.configure({ dataDir, syncPolicy: policy }); monitor.startMonitoring();
+  monitor.configure({ dataDir, syncPolicy: policy }); await monitor.startMonitoring();
   const events = []; monitor.onClipboardChange((item) => events.push(item));
-  const copySecret = (text, formats) => { electron.clipboard.writeText(text); electron.state.formats = formats; poll(); };
+  const copySecret = async (text, formats) => { await electron.clipboard.writeText(text); electron.state.formats = formats; await poll(); };
   const dword = (value) => { const b = Buffer.alloc(4); b.writeUInt32LE(value); return b; };
 
-  copySecret('hunter2', { ExcludeClipboardContentFromMonitorProcessing: Buffer.from([0]) });
-  copySecret('p@ssw0rd', { CanIncludeInClipboardHistory: dword(0) });
-  copySecret('cloud-secret', { CanUploadToCloudClipboard: dword(0) });
-  copySecret('viewer-secret', { 'Clipboard Viewer Ignore': Buffer.alloc(0) });
+  await copySecret('hunter2', { ExcludeClipboardContentFromMonitorProcessing: Buffer.from([0]) });
+  await copySecret('p@ssw0rd', { CanIncludeInClipboardHistory: dword(0) });
+  await copySecret('cloud-secret', { CanUploadToCloudClipboard: dword(0) });
+  await copySecret('viewer-secret', { 'Clipboard Viewer Ignore': Buffer.alloc(0) });
   assert.equal(events.length, 0);
   assert.equal(monitor.getHistory().length, 0);
 
   // The marker vanishing (same text still on the clipboard) must not leak it later.
-  electron.state.formats = {}; poll();
+  electron.state.formats = {}; await poll();
   assert.equal(events.length, 0);
 
   // Explicitly allowed content and ordinary copies still sync.
-  copySecret('shareable', { CanIncludeInClipboardHistory: dword(1) });
-  copySecret('ordinary text', {});
+  await copySecret('shareable', { CanIncludeInClipboardHistory: dword(1) });
+  await copySecret('ordinary text', {});
   assert.deepEqual(events.map((item) => item.content), ['shareable', 'ordinary text']);
 
   // Unreadable markers fail closed.
-  electron.clipboard.writeText('unknown'); electron.clipboard.has = () => { throw new Error('busy'); }; poll();
+  await electron.clipboard.writeText('unknown'); electron.clipboard.read = async () => { throw new Error('busy'); }; await poll();
   assert.equal(events.length, 2);
 });
 
@@ -271,37 +272,37 @@ test('stale migration folders (possible CA key copies) are removed on start, wit
   assert.equal(fs.existsSync(path.join(target, 'migration.json')), true);
 });
 
-test('a secret replaced while the clipboard is being read is never sent', (t) => {
+test('a secret replaced while the clipboard is being read is never sent', async (t) => {
   const dataDir = temporary(t), policy = createPolicy(), electron = fakeElectron();
   let poll;
   const monitor = load('src/main/clipboard-monitor.js', { electron }, {
     setInterval: (callback) => { poll = callback; return 1; }, clearInterval() {},
   });
-  monitor.configure({ dataDir, syncPolicy: policy }); monitor.startMonitoring();
+  monitor.configure({ dataDir, syncPolicy: policy }); await monitor.startMonitoring();
   const events = []; monitor.onClipboardChange((item) => events.push(item.content));
   // The first read catches a password; by the time markers are checked it has
   // already been replaced, so the markers look clean.
   electron.state.text = 'later';
   const reads = ['hunter2'];
   const readText = electron.clipboard.readText;
-  electron.clipboard.readText = () => (reads.length ? reads.shift() : readText());
-  poll();
+  electron.clipboard.readText = async () => (reads.length ? reads.shift() : readText());
+  await poll();
   assert.deepEqual(events, []);
-  poll();
+  await poll();
   assert.deepEqual(events, ['later']);
 });
 
-test('short opt-out clipboard buffers fail closed and atomicJSON cleans up temporary files on rename error', (t) => {
+test('short opt-out clipboard buffers fail closed and atomicJSON cleans up temporary files on rename error', async (t) => {
   const dataDir = temporary(t), policy = createPolicy(), electron = fakeElectron();
   let poll;
   const monitor = load('src/main/clipboard-monitor.js', { electron }, {
     setInterval: (callback) => { poll = callback; return 1; }, clearInterval() {},
   });
-  monitor.configure({ dataDir, syncPolicy: policy }); monitor.startMonitoring();
+  monitor.configure({ dataDir, syncPolicy: policy }); await monitor.startMonitoring();
   const events = []; monitor.onClipboardChange((item) => events.push(item));
-  electron.clipboard.writeText('short-secret');
+  await electron.clipboard.writeText('short-secret');
   electron.state.formats = { CanIncludeInClipboardHistory: Buffer.from([0]) };
-  poll();
+  await poll();
   assert.equal(events.length, 0);
 
   const root = temporary(t), target = path.join(root, 'config.json');

@@ -311,13 +311,13 @@ function createServer(certData, options) {
     notify(connectCallbacks, deviceInfo(client));
     ws.isAlive = true;
     ws.on('pong', () => { ws.isAlive = true; });
+    const authorize = () => {
+      if (!clients.has(client) || ws.readyState !== WebSocket.OPEN || !allowedDevice(deviceId) || !devices.allows(deviceId, 'write')) {
+        throw new Error('Write permission is disabled on Windows');
+      }
+    };
     client.cancelTransfer = attachTransferHandler(ws, { policy, receipts: { get: (id) => receipts.get(`${deviceId}:${id}`), set: (id, value) => receipts.set(`${deviceId}:${id}`, value) },
-      authorize: () => {
-        if (!clients.has(client) || ws.readyState !== WebSocket.OPEN || !allowedDevice(deviceId) || !devices.allows(deviceId, 'write')) {
-          throw new Error('Write permission is disabled on Windows');
-        }
-      },
-      write: (item) => { if (!allowedDevice(deviceId) || !devices.allows(deviceId, 'write')) throw new Error('Write permission is disabled on Windows'); return writeToClipboardFn(item); } });
+      authorize, write: (item) => writeToClipboardFn(item, 'remote', { authorize }) });
     ws.send(JSON.stringify({ type: 'settings', settings: deviceSettings(deviceId) }));
     const remove = () => { if (clients.delete(client)) notify(disconnectCallbacks, deviceInfo(client)); };
     ws.on('close', remove);

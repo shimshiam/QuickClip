@@ -80,22 +80,22 @@ test('pairing invitations expire, work once, persist only credential hashes and 
   assert.equal(devices.pair(pending.token, 'Replay'), null);
 });
 
-test('clipboard expiry deletes image bytes and blocks copying expired history while paused', (t) => {
+test('clipboard expiry deletes image bytes and blocks copying expired history while paused', async (t) => {
   const root = temporary(t); let now = Date.now();
   const policy = createPolicy({ clipboardTtlMinutes: 1 });
   const monitor = load('src/main/clipboard-monitor.js', { electron: fakeElectron() }, {
     Date: class extends Date { static now() { return now; } },
   });
   monitor.configure({ dataDir: root, syncPolicy: policy });
-  monitor.writeToClipboard({ type: 'text', content: 'private' });
-  monitor.writeToClipboard({ type: 'image', content: pngHeader });
+  await monitor.writeToClipboard({ type: 'text', content: 'private' });
+  await monitor.writeToClipboard({ type: 'image', content: pngHeader });
   const entries = monitor.getHistory(); const image = entries.find((entry) => entry.type === 'image');
   const imagePath = monitor.getImagePath(image.id);
   assert.ok(fs.existsSync(imagePath)); policy.pause(true); now += 60000;
   assert.equal(monitor.getImagePath(image.id), null);
   assert.equal(fs.existsSync(imagePath), false);
   assert.equal(monitor.getHistory().length, 0);
-  assert.equal(monitor.copyHistoryItem(entries[1].id).ok, false);
+  assert.equal((await monitor.copyHistoryItem(entries[1].id)).ok, false);
 });
 
 test('expired file shares disappear remotely without deleting saved or original files', (t) => {
