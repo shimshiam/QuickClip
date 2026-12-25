@@ -279,6 +279,83 @@ test('aborted upload closes and removes its partial file', async (t) => {
   assert.equal(s.fileManager.listFiles().length, 0);
 });
 
+test('rebinding ends transfers cleanly and serves the same devices on the new address only', async (t) => {
+  const https = require('node:https');
+  const { createCA, createCert } = require('../src/main/cert-authority');
+  const [oldIP, newIP] = ['127.0.0.1', '127.0.0.2'];
+  const ca = await createCA();
+  const certFor = async (ip) => ({ ca: ca.cert, ...await createCert({ ca, domains: [ip] }) });
+  const dataDir = temporary(t), electron = fakeElectron();
+  const fileManager = load('src/main/file-manager.js', { electron }).createFileManager(dataDir);
+  const api = load('src/main/server.js');
+  let disconnects = 0, writes = 0;
+  api.onDeviceDisconnect(() => { disconnects++; });
+  const { httpsServer, wss, devices, rebind } = api.createServer(await certFor(oldIP), { port: 0, host: oldIP, hostnames: [oldIP], dataDir, fileManager,
+    writeToClipboardFn: () => { writes++; return { ok: true }; } });
+  t.after(async () => {
+    for (const client of wss.clients) client.terminate();
+    wss.close(); httpsServer.closeAllConnections();
+    await new Promise((resolve) => httpsServer.close(resolve));
+  });
+  await once(httpsServer, 'listening');
+  const { token, deviceId } = devices.pair(devices.invite().token, 'Phone');
+  const request = (options) => https.request({ host: httpsServer.address().address, port: httpsServer.address().port, ca: ca.cert, agent: false,
+    ...options, headers: { Authorization: 'Bearer ' + token, ...options.headers } });
+  const status = async (headers) => { const req = request({ path: '/api/status', headers }); req.end(); const [res] = await once(req, 'response'); res.resume(); return res; };
+  const connect = async () => {
+    const phone = new WebSocket(`wss://${httpsServer.address().address}:${httpsServer.address().port}`, ['quickclip.v1', 'quickclip.auth.' + token], { ca: ca.cert });
+    await once(phone, 'open');
+    return phone;
+  };
+  const send = async (phone) => {
+    phone.send(JSON.stringify({ type: 'clipboard-text', id: 'retry-1', content: 'hello' }));
+    for (;;) { const [data] = await once(phone, 'message'); const message = JSON.parse(data); if (message.type === 'transfer-result') return message.ok; }
+  };
+  const phone = await connect();
+  assert.equal(await send(phone), true);
+
+  const big = fileManager.saveFile(Buffer.alloc(32 * 1024 * 1024, 1), 'big.bin');
+  const download = request({ path: '/api/files/' + big.id }); download.end();
+  const [body] = await once(download, 'response');
+  const downloadEnded = new Promise((resolve) => { body.on('error', () => {}); body.on('close', () => resolve(body.complete)); });
+  const upload = request({ path: '/api/upload', method: 'POST', headers: { 'Content-Type': 'multipart/form-data; boundary=clip-boundary' } });
+  const uploadEnded = once(upload, 'response').then(() => 'answered', () => 'failed');
+  upload.write('--clip-boundary\r\nContent-Disposition: form-data; name="file"; filename="partial.txt"\r\n\r\n');
+  upload.write(Buffer.alloc(65536, 65));
+  const partial = path.join(dataDir, 'tmp');
+  for (let i = 0; i < 100 && !fs.readdirSync(partial).length; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(fs.readdirSync(partial).length, 1);
+
+  const closed = once(phone, 'close');
+  await rebind(await certFor(newIP), { host: newIP, hostnames: [newIP] });
+  assert.equal((await closed)[0], 1006, 'the phone keeps its credential and retries');
+  assert.equal(await uploadEnded, 'failed');
+  body.resume();
+  assert.equal(await downloadEnded, false, 'the download is reported as incomplete');
+  for (let i = 0; i < 100 && fs.readdirSync(partial).length; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(fs.readdirSync(partial), []);
+  assert.equal(api.getConnectedDevices().length, 0);
+  assert.equal(disconnects, 1);
+
+  assert.equal(httpsServer.address().address, newIP);
+  const res = await status();
+  assert.equal(res.statusCode, 200);
+  assert.equal((await status({ Host: `${oldIP}:${httpsServer.address().port}` })).statusCode, 403, 'the old address is no longer an accepted host');
+  const again = await connect();
+  assert.equal(await send(again), true);
+  assert.equal(writes, 1, 'a transfer retried after the move is not written twice');
+  assert.equal(api.getConnectedDevices().length, 1);
+
+  // An address that is not there yet must not crash the app or stop a later attempt.
+  await assert.rejects(rebind(await certFor(newIP), { host: '192.0.2.55', hostnames: ['192.0.2.55'] }), { code: 'EADDRNOTAVAIL' });
+  assert.equal(httpsServer.listening, false);
+  await rebind(await certFor(newIP), { host: newIP, hostnames: [newIP] });
+  const last = await connect(), revoked = once(last, 'close');
+  devices.revoke(deviceId);
+  assert.equal((await revoked)[0], 4001);
+  assert.equal(disconnects, 3, 'device listeners are not stacked');
+});
+
 test('revocation closes sockets, rejects old credentials and invalidates download tickets', async (t) => {
   const s = await setup(t), c = await s.connect();
   const file = s.fileManager.saveFile(Buffer.from('private'), 'private.txt');

@@ -52,6 +52,25 @@ function getLocalIP(preferred) {
   return selectNetworkInterface(getNetworkInterfaces(), preferred)?.address || '127.0.0.1';
 }
 
+/**
+ * Pick the adapter a running server should be on; null means no usable network.
+ * Working phones are tied to the current address, so it is kept while it exists
+ * unless a better-ranked adapter or the user's chosen one appears. A lost LAN is
+ * treated as offline, not moved to a VPN or virtual adapter nobody chose.
+ * @param {{name: string, address: string}|null} preferred – the user's choice
+ * @param {{name: string, address: string}|null} last – adapter last served on
+ */
+function followNetwork(preferred, last) {
+  const candidates = getNetworkInterfaces();
+  const best = selectNetworkInterface(candidates, preferred);
+  if (!best) return null;
+  const held = candidates.find((entry) => entry.address === last?.address);
+  const chosen = best.name === preferred?.name;
+  if (held && best.score <= held.score && !(chosen && held.name !== best.name)) return held;
+  if (best.score >= 0 || chosen || !last || best.name === last.name) return best;
+  return held || null;
+}
+
 // ── generateQRCode ──────────────────────────────────────────────────────────────
 /**
  * Generates a QR-code data-URL (PNG) that encodes the server connection info.
@@ -111,7 +130,8 @@ function startMDNS(port, address) {
       console.error('[Network] mDNS socket error:', err?.message || err);
     });
     publishedService = bonjourInstance.publish({
-      name: 'QuickClip',
+      // A name already in use on the network is silently not advertised, so two PCs need different ones.
+      name: `QuickClip (${os.hostname().slice(0, 40)})`,
       type: 'https',
       port,
       disableIPv6: true,
@@ -165,6 +185,7 @@ module.exports = {
   getLocalIP,
   getNetworkInterfaces,
   selectNetworkInterface,
+  followNetwork,
   generateQRCode,
   generatePairingToken,
   startMDNS,

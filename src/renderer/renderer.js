@@ -1594,6 +1594,12 @@
     window.quickclip.onSyncPauseChange?.((paused) => {
       renderPauseState(paused);
     });
+    window.quickclip.onNetworkChange?.((moved) => {
+      refreshStatus();
+      refreshNetworkAdapters();
+      // A code on screen points at the old address, so replace it.
+      if (moved && pairingExpiresAt) loadQRCode();
+    });
   }
 
   // ---------- Utility Helpers ----------

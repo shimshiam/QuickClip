@@ -53,7 +53,7 @@ function needsRenewal(cert, key, ca, localIP) {
  *
  * Creates a name-constrained local Certificate Authority (see cert-authority.js)
  * and per-IP server certificates.  Certs are persisted to `<dataDir>/certs/` and
- * renewed at startup when the LAN IP changes or expiry is within 30 days.
+ * renewed when the LAN IP changes, or at startup when expiry is within 30 days.
  */
 
 // ── generateCertificates ────────────────────────────────────────────────────────

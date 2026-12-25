@@ -295,7 +295,7 @@ QuickClip stores runtime data in `app.getPath('userData')/runtime`, normally `%A
 
 When migrating from the older project-level `data/` directory, QuickClip copies and verifies the data before activating the new location. The original directory is retained as a recovery copy. Clipboard history is session-only; associated image files are removed as entries expire, history is cleared, or the app exits. Received files persist.
 
-At startup, QuickClip renews the server certificate if it expires within 30 days, has already expired, or the selected IP has changed (clamping server certificate lifetime so it never outlives the CA). Certificate and key files are written atomically (`0600` temp file + rename). Startup keeps the existing CA certificate and key so routine renewal does not require reinstalling the iPhone profile, checks the certificate signature, IP address, and matching private key, and refuses invalid or incomplete CA material instead of silently replacing the trusted CA. The one exception is a CA without the name constraints described above, or one whose constraints cannot be verified (such as a non-RSA key): QuickClip replaces it once and shows a reinstall notice until you dismiss it. Leftover folders from an interrupted data migration, which could hold a copy of the CA key, are deleted at startup, and a legacy `data/certs` folder beside the app is removed once migration has completed. Certificate storage permissions are restricted before keys are read or generated. Renewal checks run at startup; they do not restore trust if iOS has disabled the installed profile.
+At startup, QuickClip renews the server certificate if it expires within 30 days, has already expired, or the selected IP has changed (clamping server certificate lifetime so it never outlives the CA). Certificate and key files are written atomically (`0600` temp file + rename). Startup keeps the existing CA certificate and key so routine renewal does not require reinstalling the iPhone profile, checks the certificate signature, IP address, and matching private key, and refuses invalid or incomplete CA material instead of silently replacing the trusted CA. The one exception is a CA without the name constraints described above, or one whose constraints cannot be verified (such as a non-RSA key): QuickClip replaces it once and shows a reinstall notice until you dismiss it. Leftover folders from an interrupted data migration, which could hold a copy of the CA key, are deleted at startup, and a legacy `data/certs` folder beside the app is removed once migration has completed. Certificate storage permissions are restricted before keys are read or generated. The certificate is also renewed when the address changes while QuickClip is running. Expiry checks run at startup; they do not restore trust if iOS has disabled the installed profile.
 
 The desktop window runs with context isolation, a sandboxed renderer, no Node.js access, and strict `senderFrame === mainFrame` IPC validation. It cannot open new windows, navigate away from the bundled interface, embed webviews, or use device permissions other than clipboard writes and fullscreen.
 
@@ -353,7 +353,16 @@ QuickClip prefers private LAN addresses on likely Ethernet or Wi-Fi adapters ove
 
 To override it, choose an adapter from **Settings > Network Interface** or right-click the QuickClip tray icon and open **Network Interface**. Pick the adapter and address on the iPhone's network, or choose **Automatic** to clear the override. Finish transfers first: changing this setting saves the choice and restarts QuickClip, clearing session clipboard history. Re-scan the new QR code after the restart. The existing CA is retained.
 
-The saved choice follows that adapter's current address at startup, including DHCP changes. If the adapter is unavailable, QuickClip falls back to automatic selection and marks the saved choice as unavailable in the interface selector and tray menu. Network changes during a running session still require restarting QuickClip.
+The saved choice follows that adapter's current address, including DHCP changes. If the adapter is unavailable, QuickClip falls back to automatic selection and marks the saved choice as unavailable in the interface selector and tray menu.
+
+While running, QuickClip checks its address every five seconds and after the PC wakes. It moves once two checks agree, so a change usually takes 5–10 seconds:
+
+- **New address:** the server, certificate, mDNS advertisement, footer, and any pairing code on screen move to it without a restart. Active transfers are interrupted and must be retried. The CA is retained.
+- **Network lost:** QuickClip shows `127.0.0.1` and waits. It does not move to a VPN or virtual adapter unless you selected one.
+- **Same address returns:** phones reconnect by themselves; no new code or certificate is needed.
+- **Started offline:** QuickClip begins serving once a network appears.
+
+QuickClip keeps its current address when another equally suitable adapter appears.
 
 ## Troubleshooting
 
@@ -379,7 +388,9 @@ Installing the profile and enabling full trust are separate iOS steps. Verify bo
 <details>
 <summary><strong>The PC's local IP address changed</strong></summary>
 
-QuickClip checks the local IPv4 address at startup. When it changes, QuickClip creates a new server certificate signed by the existing CA. Restart QuickClip and re-scan the QR code; the CA normally does not need to be installed again.
+QuickClip follows the change by itself within about 10 seconds and shows a tray message with the new address. No restart or CA reinstall is needed.
+
+The phone page is tied to the old address, so scan a new QR code, and add a Home Screen app again if you use one. The phone cannot prove its old pairing from the new address, so it appears as a new entry in Trusted Devices. Remove the old entry yourself; the list holds 20 devices, and entries unused for 90 days expire. Reserving a fixed address for the PC in your router avoids all of this.
 
 </details>
 
@@ -408,7 +419,7 @@ npm run test:electron
 npx electron test/file-preview-smoke.cjs
 ```
 
-`npm test` runs 93 unit and integration tests (two certificate-chain checks require `openssl` on `PATH` and skip otherwise) covering transport, rate limits, Host/URL validation, settings persistence, password verification and retry limits, device-review validation and failed-save rollback, certificate validation, permission changes, upload cleanup and stall/quota handling, file safety, batch deletion and file filters, mDNS resilience, migration, per-executable tray identity, and history storage. `npm run test:electron` runs an isolated Electron check for clipboard decoding, the desktop and phone interfaces, multi-file drops and phone downloads, confirmed clipboard transfers, pause/resume, history reload, custom-password joining, existing-tab QR navigation, a visible, clickable password field, device-review cancellation, selection, and labeled permission pills, and batch file filtering and deletion. `npx electron test/file-preview-smoke.cjs` checks text and image previews, phone sizing, error feedback, and cleanup. These are Chromium checks, not a substitute for testing on a physical iPhone. Test screenshots are written to `.test-output/`.
+`npm test` runs 101 unit and integration tests (two certificate-chain checks require `openssl` on `PATH` and skip otherwise) covering transport, rate limits, Host/URL validation, settings persistence, password verification and retry limits, device-review validation and failed-save rollback, certificate validation, permission changes, upload cleanup and stall/quota handling, file safety, batch deletion and file filters, mDNS resilience, address changes and offline recovery, migration, per-executable tray identity, and history storage. `npm run test:electron` runs an isolated Electron check for clipboard decoding, the desktop and phone interfaces, multi-file drops and phone downloads, confirmed clipboard transfers, pause/resume, history reload, custom-password joining, existing-tab QR navigation, a visible, clickable password field, device-review cancellation, selection, and labeled permission pills, and batch file filtering and deletion. `npx electron test/file-preview-smoke.cjs` checks text and image previews, phone sizing, error feedback, and cleanup. These are Chromium checks, not a substitute for testing on a physical iPhone. Test screenshots are written to `.test-output/`.
 
 For final device verification, send text and an image in both directions, copy a history image after reloading the phone page, upload and download a file, and reconnect after locking the phone.
 
