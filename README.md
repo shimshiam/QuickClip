@@ -22,14 +22,17 @@ QuickClip runs an HTTPS and WebSocket server inside an Electron app on your Wind
 
 ## Windows executable
 
-Build the standalone Windows app with `npm ci` followed by `npm run dist:win`.
-The result is `dist/QuickClip-Setup.exe`. Run it once to install QuickClip for your
+Download `QuickClip-Setup.exe` from the
+[latest release](https://github.com/shimshiam/QuickClip/releases/latest), or build it with
+`npm ci` followed by `npm run dist:win`, which creates `dist/QuickClip-Setup.exe`.
+The installer is not code-signed, so Windows may show a SmartScreen warning; choose
+**More info > Run anyway** to continue. Run it once to install QuickClip for your
 Windows account; setup launches QuickClip automatically when finished, and you can
 reopen it anytime from the desktop shortcut, Start menu, or Windows system tray.
 Electron is bundled, so Node.js is not required on that PC. Installation extracts
 the runtime once; normal launches run the installed executable directly.
 Settings, paired devices, certificates, and shared files remain in the Windows
-user profile, outside the executable. This local build is unsigned.
+user profile, outside the executable.
 
 For a folder build, use `npm run pack:win` and launch
 `dist/win-unpacked/QuickClip.exe`. Keep the entire `win-unpacked` folder together.
@@ -206,12 +209,12 @@ QuickClip uses TLS between the phone and PC and does not require a cloud service
 ## Requirements
 
 - Windows 10 or Windows 11, 64-bit
-- Node.js 22.12 or newer
+- Node.js 22.12 or newer, only to run or build from source
 - Git, if cloning instead of downloading the repository as an archive
 - A Windows PC and iPhone on the same Wi-Fi network
 - A network that allows devices to communicate with each other; guest networks and AP/client isolation usually block QuickClip
 
-## Install and run
+## Run from source
 
 ```powershell
 git clone https://github.com/shimshiam/QuickClip.git
@@ -422,6 +425,15 @@ npx electron test/file-preview-smoke.cjs
 `npm test` runs 118 unit and integration tests (two certificate-chain checks require `openssl` on `PATH` and skip otherwise) covering transport, rate limits, Host/URL validation, settings persistence, password verification and retry limits, device-review validation and failed-save rollback, certificate validation, permission changes, upload cleanup and stall/quota handling, file safety, batch deletion and file filters, mDNS resilience, address changes and offline recovery, migration, per-executable tray identity, overlapping clipboard polls and writes, and history storage. `npm run test:electron` runs an isolated Electron check for clipboard decoding, the desktop and phone interfaces, multi-file drops and phone downloads, confirmed clipboard transfers, pause/resume, history reload, custom-password joining, existing-tab QR navigation, a visible, clickable password field, device-review cancellation, selection, and labeled permission pills, and batch file filtering and deletion. `npx electron test/file-preview-smoke.cjs` checks text and image previews, phone sizing, error feedback, and cleanup. These are Chromium checks, not a substitute for testing on a physical iPhone. Test screenshots are written to `.test-output/`.
 
 For final device verification, send text and an image in both directions, copy a history image after reloading the phone page, upload and download a file, and reconnect after locking the phone.
+
+## Releasing
+
+```powershell
+npm version minor -m "chore(release): v%s"
+git push --follow-tags
+```
+
+Use `patch` instead of `minor` for fixes only. The first command updates the version, commits it, and creates the tag. Pushing the tag starts the [release workflow](.github/workflows/release.yml), which runs `npm test`, builds the installer, and publishes it as a GitHub release. If a step fails, nothing is published.
 
 ## License
 
