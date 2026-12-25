@@ -12,8 +12,8 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('quickclip', {
   // ── Request / Response (Promise-based) ──────────────────────────────────────
 
-  /** Fetch QR-code data-URL for device pairing. */
-  getQRCode: () => ipcRenderer.invoke('get-qr-code'),
+  /** Fetch QR-code data-URL for device pairing; useIP encodes the address instead of the PC's name. */
+  getQRCode: (useIP) => ipcRenderer.invoke('get-qr-code', useIP),
   getTrustedDevices: () => ipcRenderer.invoke('get-trusted-devices'),
   setDevicePermissions: (id, patch) => ipcRenderer.invoke('set-device-permissions', id, patch),
   revokeDevice: (id) => ipcRenderer.invoke('revoke-device', id),

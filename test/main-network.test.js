@@ -7,7 +7,7 @@ const { EventEmitter } = require('node:events');
 const { load, temporary } = require('./helpers');
 const { atomicJSON } = require('../src/main/storage');
 
-async function bootApp(root, getInterfaces) {
+async function bootApp(root, getInterfaces, hostname = 'My-PC') {
   const app = new EventEmitter(), ipc = new Map(), errors = [], certs = [], sent = [], balloons = [], mdns = [], rebinds = [];
   const powerMonitor = new EventEmitter();
   let controls, certIP, serverOptions, mdnsArgs, windowOptions, checkNetwork, failRebind = false, failSave = false, relaunches = 0, quits = 0;
@@ -21,11 +21,11 @@ async function bootApp(root, getInterfaces) {
     loadFile() {}
     isDestroyed() { return false; }
   }
-  const network = load('src/main/network.js', { os: { networkInterfaces: getInterfaces } });
+  const network = load('src/main/network.js', { os: { networkInterfaces: getInterfaces, hostname: () => hostname } });
   load('src/main/main.js', {
     electron: { app, powerMonitor, BrowserWindow: Window, ipcMain: { handle: (key, fn) => ipc.set(key, fn) }, dialog: { showErrorBox: (_title, message) => errors.push(message) } },
     './network': { ...network, generateQRCode: async (url, token) => `${url}#${token}`, startMDNS: (...args) => { mdnsArgs = args; mdns.push(args[1]); }, stopMDNS() { mdns.push('stop'); } },
-    './certificates': { generateCertificates: async (_root, ip) => { certIP = ip; certs.push(ip); return { ip }; } },
+    './certificates': { generateCertificates: async (_root, ip, name) => { certIP = ip; certs.push(ip); return { ip, name }; } },
     './storage': { migrateData: () => root, atomicJSON: (file, value) => { if (failSave) throw new Error('Disk full'); atomicJSON(file, value); } },
     './clipboard-monitor': { configure() {}, startMonitoring() {}, stopMonitoring() {}, clearHistory() {}, onClipboardChange() {} },
     './file-manager': { createFileManager: () => ({}) },
@@ -37,7 +37,7 @@ async function bootApp(root, getInterfaces) {
       return { httpsServer, wss: { clients: [], close() {} }, async rebind(cert, next) {
         httpsServer.listening = !failRebind;
         if (failRebind) throw new Error('listen EADDRINUSE');
-        rebinds.push({ certIP: cert.ip, host: next.host, hostnames: [...next.hostnames] });
+        rebinds.push({ certIP: cert.ip, certName: cert.name, host: next.host, hostnames: [...next.hostnames] });
       } };
     }, getConnectedDevices: () => [], onDeviceConnect() {}, onDeviceDisconnect() {}, onFileReceived() {} },
   }, { process, setInterval: (fn, ms) => { if (ms === 5000) checkNetwork = fn; return { unref() {} }; } });
@@ -82,7 +82,7 @@ test('network override persists, restarts, and updates certificate, server and p
   assert.equal(checkHandler(null, 'media'), false);
   assert.equal(second.ipc.get('get-status')().ip, second.certIP);
   const pairing = await second.ipc.get('get-qr-code')();
-  assert.equal(pairing.split('#')[0], 'https://10.8.0.2:8443');
+  assert.equal(pairing.split('#')[0], 'https://10.8.0.2:8443', 'a VPN does not carry .local lookups');
   assert.match(pairing.split('#')[1], /^[a-f0-9]{64}$/);
   assert.equal(second.ipc.get('get-settings')().maxHistory, 17);
   second.controls.select({ name: 'VPN', address: '10.8.0.2' });
@@ -126,19 +126,27 @@ test('an address change moves the certificate, server, mDNS, footer and QR witho
   await app.check();
   assert.equal(app.rebinds.length, 0, 'waits for a second check to agree');
   await app.check();
-  assert.deepEqual(app.rebinds, [{ certIP: '192.168.1.55', host: '192.168.1.55', hostnames: ['192.168.1.55', '127.0.0.1', 'localhost'] }]);
+  assert.deepEqual(app.rebinds, [{ certIP: '192.168.1.55', certName: 'my-pc.local', host: '192.168.1.55', hostnames: ['192.168.1.55', '127.0.0.1', 'localhost', 'my-pc.local'] }]);
   assert.deepEqual(app.mdns, ['192.168.1.10', 'stop', '192.168.1.55']);
   assert.deepEqual(app.sent.filter(([name]) => name === 'network-change'), [['network-change', true]]);
   const status = app.ipc.get('get-status')();
   assert.equal(status.ip, '192.168.1.55');
-  assert.equal(status.serverUrl, 'https://192.168.1.55:8443');
+  assert.equal(status.serverUrl, 'https://my-pc.local:8443');
   assert.equal(status.adapterName, 'Wi-Fi');
   assert.equal(app.serverOptions.devices.pair(oldCode, 'Phone'), null, 'the old code stops working');
-  assert.match(await app.ipc.get('get-qr-code')(), /^https:\/\/192\.168\.1\.55:8443#/);
+  assert.match(await app.ipc.get('get-qr-code')(), /^https:\/\/my-pc\.local:8443#/);
+  assert.match(await app.ipc.get('get-qr-code')({}, true), /^https:\/\/192\.168\.1\.55:8443#/, 'pairing by IP address');
   assert.match(app.balloons.join(), /192\.168\.1\.55/);
   await app.check(); await app.check();
   assert.equal(app.rebinds.length, 1);
   assert.equal(app.relaunches, 0);
+});
+
+test('a PC name that cannot be a .local name leaves pairing on the IP address', async (t) => {
+  const app = await bootApp(networkRoot(t), () => ({ 'Wi-Fi': lan('192.168.1.10') }), 'my_pc');
+  assert.deepEqual([...app.serverOptions.hostnames], ['192.168.1.10', '127.0.0.1', 'localhost']);
+  assert.equal(app.ipc.get('get-status')().serverUrl, 'https://192.168.1.10:8443');
+  assert.match(await app.ipc.get('get-qr-code')(), /^https:\/\/192\.168\.1\.10:8443#/);
 });
 
 test('a lost network goes offline and the same address returns with no new certificate or code', async (t) => {

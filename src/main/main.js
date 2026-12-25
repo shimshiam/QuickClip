@@ -37,6 +37,7 @@ const {
   getLocalIP,
   getNetworkInterfaces,
   followNetwork,
+  getLocalName,
   generateQRCode,
   startMDNS,
   stopMDNS,
@@ -53,6 +54,7 @@ let DATA_DIR;
 let CONFIG_PATH;
 const DEFAULT_PORT = 8443;
 const NETWORK_CHECK_MS = 5000;
+const LOCAL_NAME = getLocalName();
 const ICON_PATH = path.join(__dirname, '..', '..', 'assets', 'tray-icon.png');
 
 // ── State ───────────────────────────────────────────────────────────────────────
@@ -136,8 +138,17 @@ function selectNetwork(preferred) {
 const listenOn = (ip) => ({
   // Listen only on the selected adapter, not on every network the PC is on.
   host: ip,
-  hostnames: [ip, '127.0.0.1', 'localhost'],
+  hostnames: [ip, '127.0.0.1', 'localhost', LOCAL_NAME].filter(Boolean),
 });
+
+/**
+ * Phones get this PC's name, so a new address does not end their pairing. VPN and
+ * virtual adapters do not carry .local lookups, so there they get the address.
+ */
+function serverUrl(useIP) {
+  const byName = LOCAL_NAME && !useIP && !(lastAdapter?.score < 0);
+  return `https://${byName ? LOCAL_NAME : serverInfo.ip}:${serverInfo.port}`;
+}
 
 /** Follow the PC's address while running: DHCP changes, sleep, new Wi-Fi, or a late network. */
 async function checkNetwork() {
@@ -153,7 +164,7 @@ async function checkNetwork() {
     // Coming back on the same address needs no new certificate or pairing code.
     // Every certificate also covers 127.0.0.1, so losing the network needs none either.
     const moved = !!next && ip !== lastAdapter?.address;
-    if (moved) certData = await generateCertificates(DATA_DIR, ip);
+    if (moved) certData = await generateCertificates(DATA_DIR, ip, LOCAL_NAME);
     if (next) lastAdapter = next;
     if (moved) devices.invalidateInvitation();
     serverInfo = { ...serverInfo, ip };
@@ -345,13 +356,12 @@ function registerIPCHandlers() {
     return result;
   });
   handleMain('copy-history-item', (_event, id) => copyHistoryItem(id));
-  handleMain('get-qr-code', async () => {
+  handleMain('get-qr-code', async (_event, useIP) => {
     try {
-      const url = `https://${serverInfo.ip}:${serverInfo.port}`;
       if (!syncPolicy.get().remoteAccess) throw new Error('Enable remote access before pairing');
       if (syncPolicy.get().requirePasscode && !config.pairingPasswordHash) throw new Error('Set a joining password first');
       const invitation = devices.invite(syncPolicy.get().requirePasscode ? config.pairingPasswordHash : '');
-      const qr = await generateQRCode(url, invitation.token);
+      const qr = await generateQRCode(serverUrl(useIP === true), invitation.token);
       return qr;
     } catch (err) {
       console.error('[IPC] get-qr-code error:', err.message);
@@ -375,7 +385,7 @@ function registerIPCHandlers() {
       port: serverInfo.port,
       adapterName,
       paused: syncPolicy.get().paused,
-      serverUrl: `https://${serverInfo.ip}:${serverInfo.port}`,
+      serverUrl: serverUrl(),
     };
   });
 
@@ -635,7 +645,7 @@ app.on('ready', async () => {
     lastAdapter = getNetworkInterfaces().find((entry) => entry.address === localIP) || null;
 
     // 2. Generate TLS certificates
-    certData = await generateCertificates(DATA_DIR, localIP);
+    certData = await generateCertificates(DATA_DIR, localIP, LOCAL_NAME);
 
     // 3. Create file manager
     fileManager = createFileManager(DATA_DIR, syncPolicy);
@@ -666,16 +676,18 @@ app.on('ready', async () => {
     // 7. Create the hidden main window
     createMainWindow();
     if (certData.rotated) {
-      // Phones that trusted the old CA must install the new one; device pairings are unaffected.
+      // Phones that trusted the old CA must install the new one.
       dialog.showMessageBox(mainWindow, {
         type: 'warning',
         title: 'Reinstall the QuickClip certificate on your phone',
-        message: 'QuickClip replaced its certificate authority with a restricted one.',
-        detail: 'The new certificate can only vouch for local-network addresses, so it cannot be misused for real websites.\n\n'
+        message: 'QuickClip has a new certificate. Phones cannot connect until you install it on them.',
+        detail: (LOCAL_NAME ? 'Phones now find this PC by its name, so they stay connected when its network address changes. ' : '')
+          + 'The certificate can only vouch for this PC and local-network addresses, so it cannot be misused for real websites.\n\n'
           + 'On your iPhone:\n1. Settings > General > VPN & Device Management: remove the old QuickClip profile.\n'
           + '2. On the Pair tab here, select Download CA Certificate and install it on the iPhone.\n'
-          + '3. Settings > General > About > Certificate Trust Settings: enable full trust for the new QuickClip CA.\n\n'
-          + 'Your paired devices stay paired.',
+          + '3. Settings > General > About > Certificate Trust Settings: enable full trust for the new QuickClip CA.\n'
+          + '4. Create a pairing code here and scan it. If QuickClip is on the Home Screen, delete it and add it again from the new page.\n\n'
+          + 'Each phone then appears as a new entry in Trusted Devices; you can remove its old one.',
       }).then(() => acknowledgeRotation(DATA_DIR)).catch((err) => console.error('[Main] Rotation notice failed:', err.message));
     }
 

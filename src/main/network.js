@@ -71,10 +71,20 @@ function followNetwork(preferred, last) {
   return held || null;
 }
 
+/**
+ * The name phones use for this PC, which outlives address changes. Windows answers
+ * it over mDNS. Empty when the PC name is not a valid DNS label.
+ * @returns {string} e.g. "my-pc.local"
+ */
+function getLocalName() {
+  const name = os.hostname().toLowerCase();
+  return /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name) ? `${name}.local` : '';
+}
+
 // ── generateQRCode ──────────────────────────────────────────────────────────────
 /**
  * Generates a QR-code data-URL (PNG) that encodes the server connection info.
- * @param {string} serverUrl  - e.g. "https://192.168.1.42:8443"
+ * @param {string} serverUrl  - e.g. "https://my-pc.local:8443"
  * @param {string} pairingToken
  * @returns {Promise<string>} Base-64 data URL
  */
@@ -186,6 +196,7 @@ module.exports = {
   getNetworkInterfaces,
   selectNetworkInterface,
   followNetwork,
+  getLocalName,
   generateQRCode,
   generatePairingToken,
   startMDNS,

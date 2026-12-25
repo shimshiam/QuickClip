@@ -10,7 +10,8 @@ const NAME_CONSTRAINTS_OID = '2.5.29.30';
 // The phone trusts this CA as a root. Name constraints limit it to names a
 // LAN server can use, so a leaked CA key cannot impersonate public websites.
 // IPv4 private, CGNAT/Tailscale, link-local, and loopback ranges are permitted;
-// every other IP (including all IPv6) and every DNS name except localhost is not.
+// every other IP (including all IPv6) and every DNS name except localhost and this
+// PC's own .local name is not.
 const PERMITTED_IPV4 = [
   ['10.0.0.0', '255.0.0.0'],
   ['172.16.0.0', '255.240.0.0'],
@@ -24,10 +25,10 @@ const PERMITTED_DNS = ['localhost'];
 const ipv4Bytes = (ip) => String.fromCharCode(...ip.split('.').map(Number));
 const contextPrimitive = (tag, bytes) => asn1.create(asn1.Class.CONTEXT_SPECIFIC, tag, false, bytes);
 
-function nameConstraintsExtension() {
+function nameConstraintsExtension(localName) {
   const subtree = (generalName) => asn1.create(asn1.Class.UNIVERSAL, asn1.Type.SEQUENCE, true, [generalName]);
   const permitted = [
-    ...PERMITTED_DNS.map((name) => subtree(contextPrimitive(2, name))),
+    ...[...PERMITTED_DNS, localName].filter(Boolean).map((name) => subtree(contextPrimitive(2, name))),
     ...PERMITTED_IPV4.map(([ip, mask]) => subtree(contextPrimitive(7, ipv4Bytes(ip) + ipv4Bytes(mask)))),
   ];
   const value = asn1.create(asn1.Class.UNIVERSAL, asn1.Type.SEQUENCE, true, [
@@ -45,8 +46,11 @@ function isPermittedAddress(ip) {
   });
 }
 
-function hasNameConstraints(certPem) {
-  return !!forge.pki.certificateFromPem(certPem).getExtension({ id: NAME_CONSTRAINTS_OID });
+/** Whether the CA is restricted and, when a local name is given, lets it be used. */
+function hasNameConstraints(certPem, localName) {
+  const extension = forge.pki.certificateFromPem(certPem).getExtension({ id: NAME_CONSTRAINTS_OID });
+  // Match the whole encoded entry: "pc.local" must not pass for "old-pc.local".
+  return !!extension && (!localName || extension.value.includes(asn1.toDer(contextPrimitive(2, localName)).getBytes()));
 }
 
 function newKeyPair() {
@@ -68,12 +72,12 @@ function baseCertificate(publicKey, days) {
   return cert;
 }
 
-async function createCA({ validity = 3650 } = {}) {
+async function createCA({ validity = 3650, localName = '' } = {}) {
   const keys = newKeyPair();
   const cert = baseCertificate(keys.publicKey, validity);
   // A distinct, dated name keeps iOS from confusing it with older QuickClip roots.
   const attributes = [
-    { name: 'commonName', value: `QuickClip Local Network CA ${new Date().toISOString().slice(0, 10)}` },
+    { name: 'commonName', value: `QuickClip Local Network CA ${new Date().toISOString().slice(0, 16)}` },
     { name: 'organizationName', value: 'QuickClip' },
   ];
   cert.setSubject(attributes);
@@ -84,7 +88,7 @@ async function createCA({ validity = 3650 } = {}) {
     // TLS server certificates only (no S/MIME or code signing for arbitrary names).
     { name: 'extKeyUsage', serverAuth: true },
     { name: 'subjectKeyIdentifier' },
-    nameConstraintsExtension(),
+    nameConstraintsExtension(localName),
   ]);
   cert.sign(keys.privateKey, forge.md.sha256.create());
   return { key: keys.pem, cert: forge.pki.certificateToPem(cert) };

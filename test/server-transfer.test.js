@@ -283,14 +283,14 @@ test('rebinding ends transfers cleanly and serves the same devices on the new ad
   const https = require('node:https');
   const { createCA, createCert } = require('../src/main/cert-authority');
   const [oldIP, newIP] = ['127.0.0.1', '127.0.0.2'];
-  const ca = await createCA();
-  const certFor = async (ip) => ({ ca: ca.cert, ...await createCert({ ca, domains: [ip] }) });
+  const name = 'my-pc.local', ca = await createCA({ localName: name });
+  const certFor = async (ip) => ({ ca: ca.cert, ...await createCert({ ca, domains: [ip, name] }) });
   const dataDir = temporary(t), electron = fakeElectron();
   const fileManager = load('src/main/file-manager.js', { electron }).createFileManager(dataDir);
   const api = load('src/main/server.js');
   let disconnects = 0, writes = 0;
   api.onDeviceDisconnect(() => { disconnects++; });
-  const { httpsServer, wss, devices, rebind } = api.createServer(await certFor(oldIP), { port: 0, host: oldIP, hostnames: [oldIP], dataDir, fileManager,
+  const { httpsServer, wss, devices, rebind } = api.createServer(await certFor(oldIP), { port: 0, host: oldIP, hostnames: [oldIP, name], dataDir, fileManager,
     writeToClipboardFn: () => { writes++; return { ok: true }; } });
   t.after(async () => {
     for (const client of wss.clients) client.terminate();
@@ -301,7 +301,7 @@ test('rebinding ends transfers cleanly and serves the same devices on the new ad
   const { token, deviceId } = devices.pair(devices.invite().token, 'Phone');
   const request = (options) => https.request({ host: httpsServer.address().address, port: httpsServer.address().port, ca: ca.cert, agent: false,
     ...options, headers: { Authorization: 'Bearer ' + token, ...options.headers } });
-  const status = async (headers) => { const req = request({ path: '/api/status', headers }); req.end(); const [res] = await once(req, 'response'); res.resume(); return res; };
+  const status = async (headers, servername) => { const req = request({ path: '/api/status', headers, ...(servername && { servername }) }); req.end(); const [res] = await once(req, 'response'); res.resume(); return res; };
   const connect = async () => {
     const phone = new WebSocket(`wss://${httpsServer.address().address}:${httpsServer.address().port}`, ['quickclip.v1', 'quickclip.auth.' + token], { ca: ca.cert });
     await once(phone, 'open');
@@ -311,6 +311,9 @@ test('rebinding ends transfers cleanly and serves the same devices on the new ad
     phone.send(JSON.stringify({ type: 'clipboard-text', id: 'retry-1', content: 'hello' }));
     for (;;) { const [data] = await once(phone, 'message'); const message = JSON.parse(data); if (message.type === 'transfer-result') return message.ok; }
   };
+  const byName = async (host) => (await status({ Host: `${host}:${httpsServer.address().port}` }, name)).statusCode;
+  assert.equal(await byName(name), 200);
+  assert.equal(await byName('other-pc.local'), 403);
   const phone = await connect();
   assert.equal(await send(phone), true);
 
@@ -327,7 +330,7 @@ test('rebinding ends transfers cleanly and serves the same devices on the new ad
   assert.equal(fs.readdirSync(partial).length, 1);
 
   const closed = once(phone, 'close');
-  await rebind(await certFor(newIP), { host: newIP, hostnames: [newIP] });
+  await rebind(await certFor(newIP), { host: newIP, hostnames: [newIP, name] });
   assert.equal((await closed)[0], 1006, 'the phone keeps its credential and retries');
   assert.equal(await uploadEnded, 'failed');
   body.resume();
@@ -341,6 +344,7 @@ test('rebinding ends transfers cleanly and serves the same devices on the new ad
   const res = await status();
   assert.equal(res.statusCode, 200);
   assert.equal((await status({ Host: `${oldIP}:${httpsServer.address().port}` })).statusCode, 403, 'the old address is no longer an accepted host');
+  assert.equal(await byName(name), 200, 'a phone paired by name stays paired at the new address');
   const again = await connect();
   assert.equal(await send(again), true);
   assert.equal(writes, 1, 'a transfer retried after the move is not written twice');

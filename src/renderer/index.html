@@ -221,6 +221,16 @@
               </div>
               <p id="pairingPasswordStatus" class="pair-description" aria-live="polite"></p>
             </form>
+            <div class="settings-row" id="pairByIPRow" hidden>
+              <label class="settings-label" for="pairByIP">
+                <span class="settings-title">Pair by IP address</span>
+                <span class="settings-desc">Use only if the phone cannot open the code. You must pair again when this PC's address changes.</span>
+              </label>
+              <label class="apple-switch">
+                <input type="checkbox" id="pairByIP" />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
           </div>
 
           <!-- First-Time iPhone CA Setup Card -->
@@ -228,7 +238,7 @@
             <div class="ca-setup-header">
               <div>
                 <span class="settings-title">First-time iPhone certificate setup</span>
-                <span class="settings-desc">Name-constrained local CA (LAN IPs only — cannot vouch for public websites)</span>
+                <span class="settings-desc">Name-constrained local CA (this PC and LAN IPs only — cannot vouch for public websites)</span>
               </div>
               <button class="btn chrome-btn btn-sm" id="downloadCaBtn">
                 <svg class="btn-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

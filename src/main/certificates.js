@@ -23,8 +23,8 @@ function writeAtomic(filePath, content, options = {}) {
   }
 }
 
-function serverDomains(localIP) {
-  return [...new Set([localIP, '127.0.0.1', 'localhost'])];
+function serverDomains(localIP, localName) {
+  return [...new Set([localIP, '127.0.0.1', 'localhost', localName])].filter(Boolean);
 }
 
 function serverValidityDays(caCertPem, maxDays = 365) {
@@ -33,7 +33,7 @@ function serverValidityDays(caCertPem, maxDays = 365) {
   return Math.max(1, Math.min(maxDays, Number.isFinite(remaining) ? remaining : maxDays));
 }
 
-function needsRenewal(cert, key, ca, localIP) {
+function needsRenewal(cert, key, ca, localIP, localName) {
   try {
     const parsed = new X509Certificate(cert);
     const expires = Date.parse(parsed.validTo);
@@ -42,7 +42,7 @@ function needsRenewal(cert, key, ca, localIP) {
     return !Number.isFinite(expires) || !Number.isFinite(starts)
       || starts > now || expires <= now + RENEW_BEFORE_MS
       || !parsed.checkPrivateKey(createPrivateKey(key)) || !parsed.verify(ca.publicKey)
-      || parsed.checkIP(localIP) !== localIP;
+      || parsed.checkIP(localIP) !== localIP || (!!localName && !parsed.checkHost(localName));
   } catch (_) {
     return true;
   }
@@ -60,9 +60,10 @@ function needsRenewal(cert, key, ca, localIP) {
 /**
  * @param {string} dataDir  – Absolute path to the application data directory
  * @param {string} localIP  – Current LAN IPv4 address (e.g. "192.168.1.42")
+ * @param {string} [localName] – This PC's .local name; a CA that does not permit it is replaced
  * @returns {Promise<{ ca: string, cert: string, key: string, caPath: string, rotated: boolean }>}
  */
-async function generateCertificates(dataDir, localIP) {
+async function generateCertificates(dataDir, localIP, localName = '') {
   const { createCA, createCert, hasNameConstraints, isPermittedAddress } = require('./cert-authority');
   if (!isPermittedAddress(localIP)) {
     console.warn(`[Certs] ${localIP} is not a private-network address; phones will reject its certificate. Select a LAN adapter from the tray menu.`);
@@ -85,15 +86,16 @@ async function generateCertificates(dataDir, localIP) {
     }
     // An unconstrained root trusted on a phone can vouch for any website, so a
     // CA created before name constraints existed is replaced (once) by a new one.
-    const unrestricted = (pem) => {
-      try { return !hasNameConstraints(pem); } catch (_) {
+    // So is one that does not permit this PC's name (older versions, or a renamed PC).
+    const outdated = (pem) => {
+      try { return !hasNameConstraints(pem, localName); } catch (_) {
         // A certificate Node can read but whose name constraints cannot be confirmed
         // (e.g. a non-RSA key) is replaced, not trusted. Unreadable files fail below.
         try { new X509Certificate(pem); return true; } catch (__) { return false; }
       }
     };
-    if (fs.existsSync(caPath) && fs.existsSync(caKeyPath) && unrestricted(fs.readFileSync(caPath, 'utf-8'))) {
-      console.log('[Certs] Replacing unrestricted CA with a name-constrained CA…');
+    if (fs.existsSync(caPath) && fs.existsSync(caKeyPath) && outdated(fs.readFileSync(caPath, 'utf-8'))) {
+      console.log('[Certs] Replacing the CA with one restricted to this PC and private networks…');
       fs.writeFileSync(rotationPath, new Date().toISOString(), 'utf-8');
       for (const file of [caKeyPath, caPath, certPath, keyPath, ipPath]) fs.rmSync(file, { force: true });
     }
@@ -104,12 +106,12 @@ async function generateCertificates(dataDir, localIP) {
       fs.mkdirSync(certsDir, { recursive: true });
 
       // 1. Create CA (restricted to private-network names)
-      const ca = await createCA({ validity: 3650 }); // ~10 years
+      const ca = await createCA({ validity: 3650, localName }); // ~10 years
 
       // 2. Create server cert signed by the CA
       const serverCert = await createCert({
         ca: { key: ca.key, cert: ca.cert },
-        domains: serverDomains(localIP),
+        domains: serverDomains(localIP, localName),
         validity: serverValidityDays(ca.cert),
       });
 
@@ -144,12 +146,12 @@ async function generateCertificates(dataDir, localIP) {
     const lastIP  = fs.existsSync(ipPath) ? fs.readFileSync(ipPath, 'utf-8').trim() : '';
 
     // Keep the trusted CA; replace only the server certificate and its key.
-    if (lastIP !== localIP || !key || needsRenewal(cert, key, ca, localIP)) {
+    if (lastIP !== localIP || !key || needsRenewal(cert, key, ca, localIP, localName)) {
       console.log(`[Certs] Renewing server certificate for ${localIP} (address changed, certificate due, or files missing/invalid)…`);
 
       const serverCert = await createCert({
         ca: { key: caKey, cert: caCert },
-        domains: serverDomains(localIP),
+        domains: serverDomains(localIP, localName),
         validity: serverValidityDays(caCert),
       });
 

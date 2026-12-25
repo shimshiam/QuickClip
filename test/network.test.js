@@ -35,6 +35,13 @@ test('filters unusable addresses, handles numeric families, and keeps a determin
   assert.equal(failed.getLocalIP(), '127.0.0.1');
 });
 
+test('the .local name follows the PC name, and an unusable PC name gives none', () => {
+  const name = (hostname) => load('src/main/network.js', { os: { hostname: () => hostname } }).getLocalName();
+  assert.equal(name('DESKTOP-AB12'), 'desktop-ab12.local');
+  assert.equal(name('a'.repeat(63)), 'a'.repeat(63) + '.local');
+  for (const bad of ['', 'my_pc', 'my pc', '-pc', 'pc-', 'pc.example.com', 'büro', 'a'.repeat(64)]) assert.equal(name(bad), '', bad);
+});
+
 test('manual override can select a VPN, follow DHCP, and fall back when unavailable', () => {
   const api = network({ Ethernet: [address('192.168.1.3')], VPN: [address('10.8.0.3'), address('10.8.0.4')] });
   assert.equal(api.getLocalIP({ name: 'VPN', address: '10.8.0.4' }), '10.8.0.4');

@@ -183,12 +183,14 @@ app.whenReady().then(async () => {
 
   // Desktop exercises the production preload and renderer with an isolated IPC backend.
   let savedPasswordHash = '';
+  const codesByIP = [];
   const handlers = {
-    'get-qr-code': async () => {
+    'get-qr-code': async (_event, useIP) => {
+      codesByIP.push(useIP);
       const invitation = server.devices.invite(policy.get().requirePasscode ? savedPasswordHash : '');
       const qr = await require('../src/main/network').generateQRCode(base, invitation.token);
       return qr;
-    }, 'get-status': () => ({ ip: '127.0.0.1', port: 8443, deviceCount: 1, adapterName: 'Wi-Fi', paused: policy.get().paused }),
+    }, 'get-status': () => ({ ip: '127.0.0.1', port: 8443, serverUrl: 'https://my-pc.local:8443', deviceCount: 1, adapterName: 'Wi-Fi', paused: policy.get().paused }),
     'get-sync-paused': () => policy.get().paused,
     'set-sync-paused': (_event, paused) => { policy.pause(paused); api.broadcastSettings(); return policy.get().paused; },
     'get-storage-usage': () => fileManager.getStorageUsage(),
@@ -272,6 +274,12 @@ app.whenReady().then(async () => {
   await desktop.webContents.executeJavaScript("document.querySelector('#pairingPassword').value = 'My joining password! 42'; document.querySelector('#pairingPasswordForm').requestSubmit()");
   await eventually(desktop, "document.querySelector('#toastContainer').textContent.includes('Password saved') && !document.querySelector('#requirePasscode').disabled");
   assert.equal(policy.get().requirePasscode, true);
+  // Pairing uses the PC's name unless the user switches the code on screen to the IP address.
+  assert.equal(await desktop.webContents.executeJavaScript("document.querySelector('#serverUrl').textContent"), 'https://my-pc.local:8443');
+  assert.equal(codesByIP.at(-1), false);
+  await desktop.webContents.executeJavaScript("document.querySelector('#pairByIP').click()");
+  await eventually(desktop, "document.querySelector('#serverUrl').textContent === 'https://127.0.0.1:8443' && !document.querySelector('#pairByIP').disabled && !!document.querySelector('#qrCodeImage.loaded')");
+  assert.equal(codesByIP.at(-1), true);
   fs.mkdirSync(path.resolve(__dirname, '../.test-output'), { recursive: true });
   await new Promise(resolve => setTimeout(resolve, 4000));
   fs.writeFileSync(path.resolve(__dirname, '../.test-output/pairing-passcode.png'), (await desktop.webContents.capturePage()).toPNG());

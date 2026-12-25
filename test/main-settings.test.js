@@ -39,7 +39,7 @@ test('application startup, IPC settings persistence, failure rollback and tray p
       './file-manager': load('src/main/file-manager.js', { electron }),
       './storage': { migrateData: () => data, atomicJSON: (file, value) => { if (failSave) throw new Error('Simulated disk failure'); atomicJSON(file, value); } },
       './certificates': { generateCertificates: async () => ({}) },
-      './network': { getLocalIP: () => '127.0.0.1', getNetworkInterfaces: () => [], generatePairingToken: () => 'unused', startMDNS() {}, stopMDNS() {} },
+      './network': { getLocalIP: () => '127.0.0.1', getNetworkInterfaces: () => [], getLocalName: () => '', generatePairingToken: () => 'unused', startMDNS() {}, stopMDNS() {} },
       './tray': { createTray() {}, updateTooltip() {}, showBalloon() {}, onPauseToggle: (cb) => { pauseCallback = cb; } },
     }, { process });
     await app.listeners('ready')[0]();

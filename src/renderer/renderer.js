@@ -214,13 +214,13 @@
     if (pairingBusy) return;
     pairingBusy = true;
     clearPairingCode();
-    const buttons = [$('#createPairingBtn'), dom.regenPairingBtn, $('#newPairingBtn'), $('#requirePasscode')].filter(Boolean);
+    const buttons = [$('#createPairingBtn'), dom.regenPairingBtn, $('#newPairingBtn'), $('#requirePasscode'), $('#pairByIP')].filter(Boolean);
     buttons.forEach((button) => { button.disabled = true; button.setAttribute('aria-busy', 'true'); });
     $('#qrPlaceholderText').textContent = 'Creating pairing code…';
     if (dom.regenPairingBtn) dom.regenPairingBtn.textContent = 'Creating…';
     $('#newPairingBtn').textContent = 'Creating pairing code…';
     try {
-      const qrDataUrl = await window.quickclip.getQRCode();
+      const qrDataUrl = await window.quickclip.getQRCode($('#pairByIP').checked);
       if (!qrDataUrl) throw new Error('Could not create a code. Check remote access in Settings and try again.');
       dom.qrImage.src = qrDataUrl.qr || qrDataUrl;
       dom.qrImage.classList.add('loaded');
@@ -244,6 +244,10 @@
 
   $('#createPairingBtn').addEventListener('click', loadQRCode);
   if (dom.regenPairingBtn) dom.regenPairingBtn.addEventListener('click', loadQRCode);
+  $('#pairByIP').addEventListener('change', () => {
+    refreshStatus();
+    if (pairingExpiresAt) loadQRCode();
+  });
 
   if (dom.serverUrlWrap) {
     dom.serverUrlWrap.addEventListener('click', async () => {
@@ -354,7 +358,9 @@
       if (status.port && dom.footerPort) dom.footerPort.textContent = `Port: ${status.port}`;
       const ip = status.ip || status.localIP;
       if (ip && dom.footerIP) dom.footerIP.textContent = `IP: ${ip}`;
-      const sUrl = status.serverUrl || (ip && status.port ? `https://${ip}:${status.port}` : '');
+      const ipUrl = ip && status.port ? `https://${ip}:${status.port}` : '';
+      const sUrl = (!$('#pairByIP').checked && status.serverUrl) || ipUrl;
+      $('#pairByIPRow').hidden = !status.serverUrl || status.serverUrl === ipUrl;
       if (sUrl && dom.serverUrl) dom.serverUrl.textContent = sUrl;
     } catch (err) {
       console.error('Failed to refresh status:', err);
@@ -1597,7 +1603,7 @@
     window.quickclip.onNetworkChange?.((moved) => {
       refreshStatus();
       refreshNetworkAdapters();
-      // A code on screen points at the old address, so replace it.
+      // The old code no longer works, so replace one that is on screen.
       if (moved && pairingExpiresAt) loadQRCode();
     });
   }

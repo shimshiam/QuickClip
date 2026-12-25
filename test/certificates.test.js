@@ -126,6 +126,43 @@ test('an independent validator rejects public names signed by the constrained CA
   assert.equal(await verify(['www.google.com']), false);
   assert.equal(await verify(['8.8.8.8']), false);
   assert.equal(await verify(['192.168.1.70', 'bank.example.com']), false);
+  assert.equal(await verify(['192.168.1.70', 'my-pc.local']), false);
+});
+
+test('an independent validator accepts only this PC\'s .local name', async (t) => {
+  try { execFileSync('openssl', ['version'], { stdio: 'ignore' }); } catch (_) { t.skip('openssl is not installed'); return; }
+  const root = temporary(t), caFile = path.join(root, 'ca.crt'), file = path.join(root, 'server.crt');
+  const ca = await createCA({ localName: 'my-pc.local' });
+  fs.writeFileSync(caFile, ca.cert);
+  const verify = async (...domains) => {
+    fs.writeFileSync(file, (await createCert({ ca, domains })).cert);
+    try { execFileSync('openssl', ['verify', '-purpose', 'sslserver', '-CAfile', caFile, file], { stdio: 'pipe' }); return true; }
+    catch (_) { return false; }
+  };
+  assert.equal(await verify('192.168.1.70', '127.0.0.1', 'localhost', 'my-pc.local'), true);
+  for (const name of ['pc.local', 'other-pc.local', 'local', 'my-pc.local.example.com', 'www.google.com', '8.8.8.8']) assert.equal(await verify(name), false, name);
+});
+
+test('a CA without this PC\'s name is replaced once, and again only if the PC is renamed', async (t) => {
+  const { acknowledgeRotation } = require('../src/main/certificates');
+  const root = temporary(t), ip = '192.168.1.70';
+  const before = await generateCertificates(root, ip);
+  const named = await generateCertificates(root, ip, 'my-pc.local');
+  assert.equal(named.rotated, true, 'phones must be told to reinstall');
+  assert.notEqual(named.ca, before.ca);
+  const server = new X509Certificate(named.cert);
+  assert.equal(server.checkHost('my-pc.local'), 'my-pc.local');
+  assert.equal(server.checkIP(ip), ip, 'phones paired by address keep working');
+  acknowledgeRotation(root);
+  const same = await generateCertificates(root, ip, 'my-pc.local');
+  assert.deepEqual([same.ca, same.cert, same.rotated], [named.ca, named.cert, false]);
+  const moved = await generateCertificates(root, '192.168.1.71', 'my-pc.local');
+  assert.deepEqual([moved.ca, moved.rotated], [named.ca, false], 'an address change needs no reinstall');
+  assert.equal(new X509Certificate(moved.cert).checkHost('my-pc.local'), 'my-pc.local');
+  const renamed = await generateCertificates(root, ip, 'pc.local');
+  assert.equal(renamed.rotated, true, 'a name that is only the end of the old one is not mistaken for it');
+  assert.equal(hasNameConstraints(renamed.ca, 'pc.local'), true);
+  assert.equal(hasNameConstraints(renamed.ca, 'my-pc.local'), false);
 });
 
 test('an unrestricted legacy CA is replaced once with a constrained CA', async (t) => {
