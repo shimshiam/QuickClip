@@ -364,6 +364,31 @@ test('replacing an entry frees its slot when the device limit is reached', (t) =
   assert.equal(devices.list().length, 20);
 });
 
+test('a damaged or missing file list is rebuilt from the saved files and stays deletable', (t) => {
+  const root = temporary(t), received = path.join(root, 'received'), indexFile = path.join(received, 'index.json');
+  const open = () => load('src/main/file-manager.js', { electron: fakeElectron() }).createFileManager(root);
+  const first = open();
+  const photo = first.saveFile(Buffer.alloc(2048), 'photo_1.jpg');
+  const source = path.join(root, 'old report.pdf');
+  fs.writeFileSync(source, 'report'); fs.utimesSync(source, 1, 1); // a copy keeps this modified time
+  const report = first.saveDesktopFile(source);
+  fs.writeFileSync(path.join(received, 'stray.txt'), 'not saved by QuickClip');
+
+  for (const damage of [() => fs.truncateSync(indexFile, 40), () => fs.writeFileSync(indexFile, '{}'), () => fs.unlinkSync(indexFile)]) {
+    damage();
+    const files = open().listFiles();
+    assert.deepEqual(Array.from(files, (file) => [file.id, file.name, file.size, file.origin, file.expired]).sort(),
+      [[photo.id, 'photo_1.jpg', 2048, 'device', false], [report.id, 'old report.pdf', 6, 'device', false]].sort());
+  }
+
+  const recovered = open();
+  recovered.saveFile(Buffer.from('new'), 'new.txt');
+  assert.equal(open().listFiles().length, 3, 'the next save keeps the recovered files');
+  assert.equal(recovered.deleteFiles([photo.id, report.id]).deletedCount, 2);
+  assert.equal(fs.existsSync(photo.path), false);
+  assert.equal(open().listFiles().length, 1, 'deleted files do not come back');
+});
+
 test('file safety blocks path-separator bypasses, extended risky types, tampered open paths, and corrupt indexes', async (t) => {
   for (const name of ['evil.exe /', 'evil.exe./', 'evil.ps1 .\\', 'query.iqy', 'note.one', 'pkg.cab', 'mod.mjs']) {
     assert.throws(() => assertSafeFile(name), /blocked|invalid/, name);

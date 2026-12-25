@@ -50,7 +50,29 @@ function createFileManager(dataDir, policy = createPolicy()) {
     } catch (err) {
       console.error('[FileManager] Failed to load index:', err.message);
     }
-    return [];
+    return recoverIndex();
+  }
+
+  // Saved files are named `<id>_<name>`, so a missing or damaged index can be rebuilt
+  // from the folder. Otherwise they would fill the quota with no way to delete them.
+  function recoverIndex() {
+    try {
+      const entries = [];
+      for (const item of fs.readdirSync(receivedDir, { withFileTypes: true })) {
+        const match = item.isFile() && /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})_(.+)$/.exec(item.name);
+        if (!match) continue;
+        const filePath = path.join(receivedDir, item.name);
+        const stat = fs.statSync(filePath);
+        // Copies keep the source's modified time, so creation time is when QuickClip saved it.
+        // The origin is unknown: treat it as a phone file, which gets the stricter handling.
+        entries.push({ id: match[1], name: match[2], path: filePath, size: stat.size, timestamp: stat.birthtimeMs, origin: 'device' });
+      }
+      if (entries.length) console.log(`[FileManager] Recovered ${entries.length} saved file(s) from disk`);
+      return entries.sort((a, b) => a.timestamp - b.timestamp);
+    } catch (err) {
+      console.error('[FileManager] Failed to recover saved files:', err.message);
+      return [];
+    }
   }
 
   /**
