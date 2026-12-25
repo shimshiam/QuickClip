@@ -1,18 +1,25 @@
 'use strict';
 
-const { clipboard, nativeImage } = require('electron');
+const { clipboard, ClipboardItem, nativeImage } = require('electron');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { createPolicy } = require('./settings');
 const { imageSize } = require('./image-size');
+const { createSerialQueue } = require('./serial-queue');
 
 let policy = createPolicy();
 let imageDir;
 let history = [];
 let timer;
-let lastText = '';
-let lastImage = '';
+let polling = false;
+// null means "not seen yet": the next poll remembers the content without sending it.
+let lastText = null;
+let lastImage = null;
+let decoded = {};
+// Polls, phone writes and history copies all await the clipboard. One at a time, so
+// a poll never sees a half-finished phone write and sends it back.
+const exclusive = createSerialQueue();
 const callbacks = [];
 const hash = (value) => crypto.createHash('sha256').update(value).digest('hex');
 const MAX_IMAGE_PIXELS = 40000000;
@@ -28,31 +35,46 @@ function imageFingerprint(img) {
 // monitors skip them. QuickClip honours the same opt-outs before syncing.
 const EXCLUDE_FORMATS = ['ExcludeClipboardContentFromMonitorProcessing', 'Clipboard Viewer Ignore'];
 const OPT_OUT_FORMATS = ['CanIncludeInClipboardHistory', 'CanUploadToCloudClipboard']; // DWORD 0 = do not share
+// While another app has the clipboard open, Electron lists its formats without the
+// markers and reports no error. It only does so after five tries 5 ms apart, so an
+// answer this slow (normally about 1 ms) does not prove that there is no marker.
+const LOCKED_CLIPBOARD_MS = 15;
 
-function isPrivateClipboard() {
-  if (typeof clipboard.has !== 'function') return false;
-  try {
-    if (EXCLUDE_FORMATS.some((format) => clipboard.has(format))) return true;
-    return OPT_OUT_FORMATS.some((format) => {
-      if (!clipboard.has(format)) return false;
-      const value = clipboard.readBuffer(format);
-      // Fail closed on short/truncated opt-out values rather than treating them as public.
-      return value.length < 4 || value.readUInt32LE(0) === 0;
-    });
-  } catch (err) {
-    // If the markers cannot be read, skip this change rather than risk leaking a secret.
-    console.error('[Clipboard] Could not read privacy formats:', err.message);
-    return true;
-  }
+async function readType(item, type) {
+  return Buffer.from(await (await item.getType(type)).arrayBuffer());
 }
 
-function readImageState() {
+// Throws if the markers cannot be read. The poll then sends nothing and tries again.
+async function isPrivateClipboard() {
+  const started = performance.now();
+  const [item] = await clipboard.read();
+  if (performance.now() - started >= LOCKED_CLIPBOARD_MS) throw new Error('The clipboard is in use by another app');
+  // Windows format names are case-insensitive and keep the case of whichever app registered them first.
+  const find = (format) => item.types.find((type) => type.toLowerCase() === `electron application/osclipboard;format="${format.toLowerCase()}"`);
+  if (EXCLUDE_FORMATS.some(find)) return true;
+  for (const type of OPT_OUT_FORMATS.map(find).filter(Boolean)) {
+    const value = await readType(item, type);
+    // Fail closed on short/truncated opt-out values rather than treating them as public.
+    if (value.length < 4 || value.readUInt32LE(0) === 0) return true;
+  }
+  return false;
+}
+
+async function readPNG() {
+  const [item] = await clipboard.read();
+  return item.types.includes('image/png') ? readType(item, 'image/png') : Buffer.alloc(0);
+}
+
+async function readImageState() {
   if (!policy.allows('image')) return { fingerprint: null };
-  const img = clipboard.readImage();
-  if (!img || img.isEmpty()) return { fingerprint: '' };
-  const { width, height } = img.getSize();
+  const png = await readPNG();
+  if (!png.length) return { fingerprint: '' };
+  const { width, height } = imageSize(png);
   if (!width || !height || width * height > MAX_IMAGE_PIXELS) return { fingerprint: 'oversized' };
-  return { img, fingerprint: imageFingerprint(img) };
+  // Decode only when the bytes change, not on every poll while an image stays copied.
+  const pngHash = hash(png);
+  if (decoded.pngHash !== pngHash) decoded = { pngHash, fingerprint: imageFingerprint(nativeImage.createFromBuffer(png)) };
+  return { png, fingerprint: decoded.fingerprint };
 }
 
 function configure({ dataDir, syncPolicy }) {
@@ -143,72 +165,91 @@ function validateImage(buffer) {
   return { img, png };
 }
 
-function poll() {
-  try {
-    // Read the clipboard between two privacy checks, then re-read the text. If the
-    // clipboard changed while it was being read (e.g. a secret replaced before its
-    // markers were checked), nothing is sent; the next poll sees a stable state.
-    const privateBefore = isPrivateClipboard();
-    const text = clipboard.readText();
-    const textHash = text ? hash(text) : '';
-    const imageState = readImageState();
-    const privateAfter = isPrivateClipboard();
-    const textAfter = clipboard.readText();
-    const textAfterHash = textAfter ? hash(textAfter) : '';
-    if (privateBefore || privateAfter) {
-      // Remember what was skipped, so it is not sent once the marker disappears.
-      lastText = textAfterHash;
-      lastImage = imageState.fingerprint;
-      return;
-    }
-    if (textAfterHash !== textHash) return;
-    if (textHash !== lastText) {
-      lastText = textHash;
-      if (text && policy.allows('text') && Buffer.byteLength(text) <= policy.get().maxTextBytes) notify(record('text', text, 'local'));
-    }
-    const { img, fingerprint } = imageState;
-    const previous = lastImage;
-    if (img && previous !== null && fingerprint !== previous) {
-      // Confirm the new image is still there and still not private before sending it.
-      if (readImageState().fingerprint !== fingerprint || isPrivateClipboard()) return;
-    }
-    lastImage = fingerprint;
-    // Re-enabling sync seeds the current image without sending copies made while disabled.
-    if (!img || previous === null || fingerprint === previous) return;
-    const png = img.toPNG();
-    if (png.length <= policy.get().maxImageBytes) {
-      notify(record('image', png, 'local', img));
-    }
-  } catch (err) { console.error('[Clipboard] Poll failed:', err.message); }
+async function checkClipboard(run) {
+  // Read the clipboard between two privacy checks, then re-read the text. If the
+  // clipboard changed while it was being read (e.g. a secret replaced before its
+  // markers were checked), nothing is sent; the next poll sees a stable state.
+  const privateBefore = await isPrivateClipboard();
+  const text = await clipboard.readText();
+  const textHash = text ? hash(text) : '';
+  const imageState = await readImageState();
+  const privateAfter = await isPrivateClipboard();
+  const textAfter = await clipboard.readText();
+  const textAfterHash = textAfter ? hash(textAfter) : '';
+  if (run !== timer) return; // Sync was paused during the reads.
+  if (privateBefore || privateAfter) {
+    // Remember what was skipped, so it is not sent once the marker disappears.
+    lastText = textAfterHash;
+    lastImage = imageState.fingerprint;
+    return;
+  }
+  if (textAfterHash !== textHash) return;
+  if (textHash !== lastText) {
+    const seeding = lastText === null;
+    lastText = textHash;
+    if (text && !seeding && policy.allows('text') && Buffer.byteLength(text) <= policy.get().maxTextBytes) notify(record('text', text, 'local'));
+  }
+  const { png, fingerprint } = imageState;
+  const previous = lastImage;
+  if (png && previous !== null && fingerprint !== previous) {
+    // Confirm the new image is still there and still not private before sending it.
+    if ((await readImageState()).fingerprint !== fingerprint || await isPrivateClipboard()) return;
+    if (run !== timer || !policy.allows('image')) return;
+  }
+  lastImage = fingerprint;
+  // Re-enabling sync seeds the current image without sending copies made while disabled.
+  if (!png || previous === null || fingerprint === previous) return;
+  const img = nativeImage.createFromBuffer(png);
+  const encoded = img.toPNG();
+  if (encoded.length <= policy.get().maxImageBytes) {
+    notify(record('image', encoded, 'local', img));
+  }
 }
 
-function seed() {
-  const text = clipboard.readText();
-  lastText = text ? hash(text) : '';
-  lastImage = readImageState().fingerprint;
+async function poll() {
+  if (polling) return; // Skip this tick instead of queueing polls behind a slow one.
+  polling = true;
+  const run = timer;
+  try { await exclusive(() => checkClipboard(run)); }
+  catch (err) { console.error('[Clipboard] Poll failed:', err.message); }
+  finally { polling = false; }
 }
 
-function startMonitoring() { if (!timer) { seed(); timer = setInterval(poll, 500); } }
+function startMonitoring() {
+  if (timer) return;
+  lastText = lastImage = null;
+  timer = setInterval(poll, 500);
+  return poll();
+}
 function stopMonitoring() { clearInterval(timer); timer = null; }
 
-function writeToClipboard(item, source = 'remote', { fromHistory = false } = {}) {
+function writeToClipboard(item, source, options) { return exclusive(() => writeItem(item, source, options)); }
+
+async function writeItem(item, source = 'remote', { fromHistory = false, authorize = () => {} } = {}) {
   try {
+    // Checked here, not when the item was queued: access may have changed since.
+    authorize();
     if (source === 'remote' && !fromHistory) policy.assert(item.type);
     let value = item.content;
     let img;
+    let fingerprint = '';
     if (item.type === 'text') {
       if (typeof value !== 'string' || !value.length || Buffer.byteLength(value) > policy.get().maxTextBytes) throw new Error('Text is empty or exceeds the size limit');
-      clipboard.writeText(value);
-      if (clipboard.readText() !== value) throw new Error('Windows did not retain the clipboard text');
+      // Electron resolves writes even if Windows refused them, so always read back.
+      await clipboard.writeText(value);
+      if (await clipboard.readText() !== value) throw new Error('Windows did not retain the clipboard text');
     } else if (item.type === 'image') {
       const decoded = validateImage(value);
       img = decoded.img; value = decoded.png;
-      clipboard.writeImage(img);
-      const actual = clipboard.readImage();
-      if (actual.isEmpty() || imageFingerprint(actual) !== imageFingerprint(img)) throw new Error('Windows did not retain the clipboard image');
+      fingerprint = imageFingerprint(img);
+      await clipboard.write([new ClipboardItem({ 'image/png': new Blob([value], { type: 'image/png' }) })]);
+      const actual = await readPNG();
+      if (!actual.length || imageFingerprint(nativeImage.createFromBuffer(actual)) !== fingerprint) throw new Error('Windows did not retain the clipboard image');
     } else throw new Error('Unsupported clipboard type');
-    // Track both formats instead of suppressing every change for one second.
-    seed();
+    // Track both formats instead of suppressing every change for one second. Use what was
+    // written, not a new read, so a copy made in the meantime is still synced.
+    lastText = img ? '' : hash(value);
+    lastImage = policy.allows('image') ? fingerprint : null;
     // History copies only restore the clipboard; they are not new history events.
     if (fromHistory) return { ok: true, id: item.id };
     const entry = record(item.type, value, source, img);
@@ -217,7 +258,7 @@ function writeToClipboard(item, source = 'remote', { fromHistory = false } = {})
   } catch (err) { return { ok: false, error: err.message }; }
 }
 
-function copyHistoryItem(id) {
+async function copyHistoryItem(id) {
   expireHistory();
   const item = history.find((entry) => entry.id === id);
   if (!item) return { ok: false, error: 'This history item has expired' };
